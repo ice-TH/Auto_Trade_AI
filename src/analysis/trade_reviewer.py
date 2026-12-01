@@ -238,7 +238,11 @@ def compute_entry_regime(
         except Exception as exc:
             logger.debug(f"H1 regime fetch failed for {symbol}: {exc}")
             h1_bars = []
-    return compute_regime_from_bars(m15_bars or [], h1_bars or [], entry_utc)
+    return compute_regime_from_bars(
+        [] if m15_bars is None else m15_bars,
+        [] if h1_bars is None else h1_bars,
+        entry_utc,
+    )
 
 
 def _format_duration(seconds: float) -> str:
