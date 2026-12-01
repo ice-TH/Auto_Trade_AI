@@ -20,6 +20,7 @@ from config.settings import settings
 from src.data.base import Bar, TimeFrame
 from src.data.mt5_adapter import MT5DataAdapter
 from src.execution.mt5_client import MT5Client, mt5_client
+from src.analysis.indicators import calculate_atr
 from src.analysis.gold_strategy import (
     MIN_GOLD_SL_USD,
     MAX_GOLD_SL_USD,
@@ -472,15 +473,16 @@ def extract_fresh_m5_zones(
             "nearest_m5_supply": None,
         }
 
-    m5_atr = max(curr_atr * 0.60, 0.80)
-    raw = detect_demand_supply_zones(bars_5m, min_bars=15, timeframe_label="5m", atr_val=m5_atr)
+    m5_atr_vals = calculate_atr(bars_5m, period=14) if len(bars_5m) >= 15 else []
+    m5_atr = float(m5_atr_vals[-1]["value"]) if m5_atr_vals else max(curr_atr * 0.45, 0.80)
+    raw = detect_demand_supply_zones(bars_5m, min_bars=15, timeframe_label="5m", atr_val=m5_atr, max_atr_mult=1.0)
     fresh_demands = [
         z for z in raw.get("demand_zones", [])
-        if int(z.get("retest_count", 0)) <= 1 and not z.get("is_broken")
+        if int(z.get("retest_count", 0)) == 0 and not z.get("is_broken")
     ]
     fresh_supplies = [
         z for z in raw.get("supply_zones", [])
-        if int(z.get("retest_count", 0)) <= 1 and not z.get("is_broken")
+        if int(z.get("retest_count", 0)) == 0 and not z.get("is_broken")
     ]
 
     valid_d = [
@@ -935,7 +937,7 @@ def _build_limit_entry_candidates(
                     "below_current_price": bool(m_entry < curr_price),
                     "passes_hard_gate": bool(
                         (m_entry < curr_price)
-                        and (0.20 <= m_sl_dist <= MAX_GOLD_SL_USD)
+                        and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
                         and (m_rr >= MIN_GOLD_RR_RATIO)
                     ),
                     "note": f"ดักย่อฐาน M5 ในโซนกว้าง (SL ใต้ Low ย่อย ${local_low:.2f})",
@@ -995,7 +997,7 @@ def _build_limit_entry_candidates(
                     "above_current_price": bool(m_entry > curr_price),
                     "passes_hard_gate": bool(
                         (m_entry > curr_price)
-                        and (0.20 <= m_sl_dist <= MAX_GOLD_SL_USD)
+                        and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
                         and (m_rr >= MIN_GOLD_RR_RATIO)
                     ),
                     "note": f"ดักเด้งต้านย่อย M5 ในโซนกว้าง (SL เหนือ High ย่อย ${local_high:.2f})",
@@ -1006,7 +1008,7 @@ def _build_limit_entry_candidates(
         sl = round(zl - micro_moat, 2)
         max_safe_entry = round(sl + MAX_GOLD_SL_USD - 0.05, 2)
         max_below_curr = round(curr_price - max(spread + 0.20, 0.40), 2) if curr_price > 0 else zh
-        raw_entry = round(zl + (zh - zl) * 0.70, 2)
+        raw_entry = round(zl + (zh - zl) * 0.50, 2)  # zone mid (backtest: PF 1.52 vs 1.28 at 70%)
         entry = round(min(raw_entry, max_safe_entry, max_below_curr, zh), 2)
         sl_dist = round(entry - sl, 2)
         opp_supplies = [
@@ -1032,7 +1034,7 @@ def _build_limit_entry_candidates(
             "below_current_price": bool(curr_price <= 0 or entry < curr_price),
             "passes_hard_gate": bool(
                 (curr_price <= 0 or entry < curr_price)
-                and (0.20 <= sl_dist <= MAX_GOLD_SL_USD)
+                and (MIN_GOLD_SL_USD <= sl_dist <= MAX_GOLD_SL_USD)
                 and (rr >= MIN_GOLD_RR_RATIO)
                 and (entry > sl)
             ),
@@ -1043,7 +1045,7 @@ def _build_limit_entry_candidates(
         sl = round(zh + micro_moat + max(spread, 0.0), 2)
         min_safe_entry = round(sl - MAX_GOLD_SL_USD + 0.05, 2)
         min_above_curr = round(curr_price + max(spread + 0.20, 0.40), 2) if curr_price > 0 else zl
-        raw_entry = round(zh - (zh - zl) * 0.70, 2)
+        raw_entry = round(zh - (zh - zl) * 0.50, 2)  # zone mid (backtest: PF 1.52 vs 1.28 at 70%)
         entry = round(max(raw_entry, min_safe_entry, min_above_curr, zl), 2)
         sl_dist = round(sl - entry, 2)
         opp_demands = [
@@ -1069,7 +1071,7 @@ def _build_limit_entry_candidates(
             "above_current_price": bool(curr_price <= 0 or entry > curr_price),
             "passes_hard_gate": bool(
                 (curr_price <= 0 or entry > curr_price)
-                and (0.20 <= sl_dist <= MAX_GOLD_SL_USD)
+                and (MIN_GOLD_SL_USD <= sl_dist <= MAX_GOLD_SL_USD)
                 and (rr >= MIN_GOLD_RR_RATIO)
                 and (entry < sl)
             ),
@@ -1188,7 +1190,7 @@ def build_gold_ai_context(
         )
 
     login = cli.account_info.get("login") if cli.account_info else setup.get("target_account", 434552387)
-    locked_lot = 0.06 if login == 160219615 else 0.01
+    locked_lot = 0.12 if login == 160219615 else 0.01
 
     return {
         "mode": "AI_TRADER_RAW_CONTEXT",

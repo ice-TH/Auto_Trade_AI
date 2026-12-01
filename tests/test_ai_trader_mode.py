@@ -62,7 +62,7 @@ def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position()
 
     p_news, p_roll = _peaceful_bridge_guards()
     with p_news, p_roll:
-        # 1. Valid order on Cent #160219615 locks symbol=XAUUSDc and volume=0.06
+        # 1. Valid order on Cent #160219615 locks symbol=XAUUSDc and volume=0.12
         ok = validate_ai_gold_order(
             order_kind="LIMIT",
             direction="BUY",
@@ -75,7 +75,7 @@ def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position()
         )
         assert ok["valid"] is True
         assert ok["symbol"] == "XAUUSDc"
-        assert ok["locked_volume"] == 0.06
+        assert ok["locked_volume"] == 0.12
         assert ok["rr_ratio"] == 2.0
 
         # 2. Rejects SL > $8.00

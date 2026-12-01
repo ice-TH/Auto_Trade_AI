@@ -17,6 +17,7 @@ except ImportError:
     MT5_AVAILABLE = False
 
 from src.storage.models import PortfolioModel, JournalTradeModel
+from src.execution.order_registry import classify_setup, load_audit
 
 logger = logging.getLogger("mt5_journal_sync")
 
@@ -148,16 +149,25 @@ def sync_mt5_deals_to_portfolio(
         }
 
     now = datetime.now()
+    to_date = now + timedelta(days=1)
     from_date = now - timedelta(days=days_back)
-    deals = mt5.history_deals_get(from_date, now) or []
+    deals = mt5.history_deals_get(from_date, to_date) or []
 
     # Optional: Update portfolio account_login if empty
     if not port.account_login or port.account_login == "Default":
         port.account_login = acc_login_str
         db.commit()
 
-    # Auto-align portfolio capital & currency based on MT5 account
-    deposit_deals = [d for d in deals if d.type == 2 or (not d.symbol and d.profit > 0)]
+    # Auto-align portfolio capital & currency based on MT5 account.
+    # Fetch full account history for balance/deposit deals so earlier deposits
+    # older than `days_back` are not dropped when new funds are added.
+    inception_date = datetime(2015, 1, 1)
+    all_history_deals = (
+        (mt5.history_deals_get(inception_date, to_date) or deals)
+        if from_date > inception_date
+        else deals
+    )
+    deposit_deals = [d for d in all_history_deals if d.type == 2 or (not d.symbol and d.profit > 0)]
     total_deposits = sum(float(d.profit) for d in deposit_deals)
 
     # Adopt account currency if not explicitly customized
@@ -189,6 +199,7 @@ def sync_mt5_deals_to_portfolio(
 
     synced_count = 0
     updated_count = 0
+    audit_map = load_audit()
 
     for deal in closing_deals:
         pos_id = deal.position_id
@@ -215,6 +226,15 @@ def sync_mt5_deals_to_portfolio(
             order_type = int(ord_obj.type)
         elif entry_deal:
             order_type = int(entry_deal.type)
+
+        audit_rec = audit_map.get(int(pos_id or 0)) or (
+            audit_map.get(int(getattr(entry_deal, "order", 0) or 0)) if entry_deal else None
+        )
+        if audit_rec:
+            if order_sl <= 0 and float(audit_rec.get("sl") or 0) > 0:
+                order_sl = float(audit_rec["sl"])
+            if order_tp <= 0 and float(audit_rec.get("tp") or 0) > 0:
+                order_tp = float(audit_rec["tp"])
 
         direction = "BUY" if order_type == 0 else "SELL"
         entry_price = float(entry_deal.price) if entry_deal else float(deal.price)
@@ -253,19 +273,20 @@ def sync_mt5_deals_to_portfolio(
         r_multiple = round(profit_conv / risk_conv, 2) if risk_conv > 0 else 0.0
         outcome = classify_trade_outcome(r_multiple)
 
-        # Determine Setup name from comment or default
-        combined_comm = f"{order_comment} {deal.comment or ''}".strip()
-        setup = "MT5 Execution"
-        if "antigravity" in combined_comm.lower():
-            setup = "Antigravity AI (MT5)"
-        elif "fibo" in combined_comm.lower():
-            setup = "Fibo Confluence (MT5)"
-        elif "scalp" in combined_comm.lower():
-            setup = "Scalping Setup (MT5)"
-        elif order_comment:
-            setup = f"{order_comment.strip()} (MT5)"
-
+        # Determine Setup name + strategy version from audit log, entry deal comment, or order comment
         close_dt = datetime.fromtimestamp(deal.time, tz=timezone.utc)
+        entry_time_ts = getattr(entry_deal, "time", None) if entry_deal else None
+        entry_dt = datetime.fromtimestamp(entry_time_ts, tz=timezone.utc) if entry_time_ts else close_dt
+
+        entry_deal_comm = str(getattr(entry_deal, "comment", "") or "").strip() if entry_deal else ""
+        ord_comm_clean = order_comment.strip()
+        if ord_comm_clean.startswith("[sl") or ord_comm_clean.startswith("[tp"):
+            ord_comm_clean = ""
+        if audit_rec:
+            effective_comment = f"{audit_rec.get('source', '')} {audit_rec.get('kind', '')} {audit_rec.get('version', '')}".strip()
+        else:
+            effective_comment = entry_deal_comm or ord_comm_clean
+        setup = classify_setup(effective_comment, entry_dt)
         clean_symbol = deal.symbol.rstrip('c').rstrip('m').rstrip('.')
 
         # Check if trade already recorded
@@ -275,11 +296,12 @@ def sync_mt5_deals_to_portfolio(
         ).first()
 
         if existing_trade:
-            # Update values
+            # Update values & repair setup provenance
             existing_trade.total_pnl = profit_conv
             existing_trade.risk_usd = risk_conv
             existing_trade.r_multiple = r_multiple
             existing_trade.outcome = outcome
+            existing_trade.setup = setup
             existing_trade.close_price = close_price
             existing_trade.comment = f"Exit: {deal.comment or 'Closed'} | SL: {order_sl} | TP: {order_tp}"
             updated_count += 1

@@ -1,4 +1,4 @@
-"""
+﻿"""
 XAU/USD (Gold) Strategy Module
 Designed for Antigravity AI to analyze XAUUSD / XAUUSDm / XAUUSDc:
 - Support & Resistance with Role Reversal (Broken Support -> Resistance, Broken Resistance -> Support)
@@ -379,7 +379,7 @@ def clamp_zone_size(
     return round(top, 2), round(bottom, 2)
 
 
-def combine_overlapping_zones(zones: List[Dict[str, Any]], atr: float) -> List[Dict[str, Any]]:
+def combine_overlapping_zones(zones: List[Dict[str, Any]], atr: float, max_fusion_atr_mult: float = 2.0) -> List[Dict[str, Any]]:
     """
     Combines overlapping or touching zones of the same type into a single high-confluence zone
     while preserving the outer structural edge for SL safety.
@@ -412,8 +412,8 @@ def combine_overlapping_zones(zones: List[Dict[str, Any]], atr: float) -> List[D
                 new_top = max(cur["zone_high"], other["zone_high"])
                 new_bottom = min(cur["zone_low"], other["zone_low"])
                 # Only clamp if merging distinct zones caused excessive bloat; if identical zone across TFs, preserve original bounds
-                if (new_top != cur["zone_high"] or new_bottom != cur["zone_low"]) and (new_top - new_bottom) > (atr * 2.0):
-                    new_top, new_bottom = clamp_zone_size(new_top, new_bottom, atr, max_atr_mult=2.0, zone_type=ztype)
+                if (new_top != cur["zone_high"] or new_bottom != cur["zone_low"]) and (new_top - new_bottom) > (atr * max_fusion_atr_mult):
+                    new_top, new_bottom = clamp_zone_size(new_top, new_bottom, atr, max_atr_mult=max_fusion_atr_mult, zone_type=ztype)
                 cur["zone_high"] = new_top
                 cur["zone_low"] = new_bottom
                 cur["zone_mid"] = round((new_top + new_bottom) / 2.0, 2)
@@ -434,7 +434,8 @@ def detect_demand_supply_zones(
     bars: List[Bar],
     min_bars: int = 15,
     timeframe_label: str = "15m",
-    atr_val: Optional[float] = None
+    atr_val: Optional[float] = None,
+    max_atr_mult: float = 1.5,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
     Identifies Demand & Supply Zones based on Price Action candle formations (Strictly NO Order Blocks):
@@ -517,7 +518,7 @@ def detect_demand_supply_zones(
         # 1. Demand Zone Evaluation
         if is_bull_impulse and leg2.close > raw_high and (i - last_demand_idx) >= 3:
             pattern_type = "DBR" if leg1_body < 0 else "RBR"
-            zone_high, zone_low = clamp_zone_size(raw_high, raw_low, atr_val, max_atr_mult=1.5, zone_type="DEMAND")
+            zone_high, zone_low = clamp_zone_size(raw_high, raw_low, atr_val, max_atr_mult=max_atr_mult, zone_type="DEMAND")
 
             # Sequential Lifecycle Check across ALL bars after departure
             is_broken = False
@@ -556,7 +557,7 @@ def detect_demand_supply_zones(
         # 2. Supply Zone Evaluation
         elif is_bear_impulse and leg2.close < raw_low and (i - last_supply_idx) >= 3:
             pattern_type = "RBD" if leg1_body > 0 else "DBD"
-            zone_high, zone_low = clamp_zone_size(raw_high, raw_low, atr_val, max_atr_mult=1.5, zone_type="SUPPLY")
+            zone_high, zone_low = clamp_zone_size(raw_high, raw_low, atr_val, max_atr_mult=max_atr_mult, zone_type="SUPPLY")
 
             # Sequential Lifecycle Check across ALL bars after departure
             is_broken = False
@@ -592,8 +593,9 @@ def detect_demand_supply_zones(
                     "confluence": 2 if timeframe_label == "1H" else 1,
                 })
 
-    fused_demands = combine_overlapping_zones(demand_zones, atr_val)
-    fused_supplies = combine_overlapping_zones(supply_zones, atr_val)
+    fusion_mult = max_atr_mult if max_atr_mult < 1.5 else 2.0
+    fused_demands = combine_overlapping_zones(demand_zones, atr_val, max_fusion_atr_mult=fusion_mult)
+    fused_supplies = combine_overlapping_zones(supply_zones, atr_val, max_fusion_atr_mult=fusion_mult)
 
     return {
         "demand_zones": fused_demands[-5:] if fused_demands else [],
@@ -742,6 +744,55 @@ def _evaluate_rejection_and_danger(
     }
 
 
+def _m5_structural_sl_buffer(bars_5m: List[Bar], direction: str, atr_5m: float) -> float:
+    """
+    SL buffer beyond a zone edge, sized by how far M5 wicks actually pierce past
+    structure (stop-hunt depth, 75th percentile of last 48 bars), never below 0.5x ATR M5.
+    """
+    wicks: List[float] = []
+    for b in bars_5m[-49:-1]:
+        if direction == "BUY":
+            wicks.append(min(b.open, b.close) - b.low)
+        else:
+            wicks.append(b.high - max(b.open, b.close))
+    wicks = sorted(w for w in wicks if w > 0)
+    wick_p75 = wicks[int(len(wicks) * 0.75)] if len(wicks) >= 8 else 0.0
+    return max(atr_5m * 0.50, wick_p75)
+
+
+def _pick_structural_tp(
+    direction: str,
+    entry: float,
+    sl_dist: float,
+    structure_levels: List[float],
+    buffer: float,
+    max_rr: float = 2.5,
+    hard_levels: Optional[List[float]] = None,
+) -> float:
+    """
+    TP at the nearest opposing swing (minus a front-run buffer) that still gives
+    >= MIN_GOLD_RR_RATIO, capped at max_rr (2.5R, backtested). hard_levels (opposing zones) are never crossed:
+    if one leaves < MIN_GOLD_RR_RATIO the nearest-zone TP is returned so the R:R gate rejects.
+    With no usable structure it falls back to 2R.
+    """
+    hard_levels = hard_levels or []
+    sign = 1.0 if direction == "BUY" else -1.0
+    hard_ahead = [sign * (lvl - entry) - buffer for lvl in hard_levels if sign * (lvl - entry) > 0]
+    hard_cap = min(hard_ahead) if hard_ahead else None
+    if hard_cap is not None and hard_cap / sl_dist < MIN_GOLD_RR_RATIO:
+        return round(entry + sign * hard_cap, 2)  # opposing zone blocks the path -> R:R gate rejects
+    max_dist = min(sl_dist * max_rr, hard_cap) if hard_cap is not None else sl_dist * max_rr
+    ahead = sorted(
+        d for d in (sign * (lvl - entry) - buffer for lvl in structure_levels if sign * (lvl - entry) > 0)
+    )
+    viable = [d for d in ahead if MIN_GOLD_RR_RATIO <= d / sl_dist <= max_dist / sl_dist]
+    if viable:
+        dist = viable[0]
+    else:
+        dist = min(sl_dist * 2.0, max_dist)
+    return round(entry + sign * dist, 2)
+
+
 def scan_gold_setup() -> Dict[str, Any]:
     """
     Evaluates actionable Gold (XAU/USD) trade setup based on:
@@ -774,6 +825,8 @@ def scan_gold_setup() -> Dict[str, Any]:
 
     atr_vals = calculate_atr(bars_15m, period=14) if len(bars_15m) >= 15 else []
     current_atr = float(atr_vals[-1]["value"]) if atr_vals else 4.50
+    atr_5m_vals = calculate_atr(bars_5m, period=14) if len(bars_5m) >= 15 else []
+    atr_5m = float(atr_5m_vals[-1]["value"]) if atr_5m_vals else max(current_atr * 0.45, 1.0)
 
     # Trend Context: M15 (EMA15 vs MA50) + H1 (Price vs EMA50)
     ema15_list = calculate_ema(bars_15m, 15) if len(bars_15m) >= 15 else []
@@ -856,15 +909,25 @@ def scan_gold_setup() -> Dict[str, Any]:
         for z in sr_zones if z.zone_type == "RESISTANCE" and not z.is_broken and z.is_active and z.touch_count <= MAX_ZONE_RETESTS
     ]
 
-    # 3. Demand & Supply Zones (Multi-Timeframe M15 + H1 with Edge-Anchored Clamping & Fusion)
+    # 3. Demand & Supply Zones (Multi-Timeframe M15 + H1 + Compact M5 Sub-Zones)
     ds_zones_15m = detect_demand_supply_zones(bars_15m, min_bars=15, timeframe_label="15m", atr_val=current_atr) if bars_15m else {"demand_zones": [], "supply_zones": []}
     ds_zones_h1 = detect_demand_supply_zones(bars_h1, min_bars=15, timeframe_label="1H", atr_val=current_atr * 2.0) if bars_h1 else {"demand_zones": [], "supply_zones": []}
+    ds_zones_5m = detect_demand_supply_zones(bars_5m, min_bars=15, timeframe_label="5m", atr_val=atr_5m, max_atr_mult=1.0) if bars_5m else {"demand_zones": [], "supply_zones": []}
 
     all_demands = combine_overlapping_zones(ds_zones_15m["demand_zones"] + ds_zones_h1["demand_zones"] + m15_supports, current_atr)
     all_supplies = combine_overlapping_zones(ds_zones_15m["supply_zones"] + ds_zones_h1["supply_zones"] + m15_resistances, current_atr)
 
     demands = sorted(all_demands, key=lambda d: abs(current_price - d["zone_high"]))
     supplies = sorted(all_supplies, key=lambda s: abs(current_price - s["zone_low"]))
+
+    m5_demands = sorted(
+        [z for z in ds_zones_5m.get("demand_zones", []) if int(z.get("retest_count", 0)) == 0 and not z.get("is_broken")],
+        key=lambda d: abs(current_price - d["zone_high"]),
+    )
+    m5_supplies = sorted(
+        [z for z in ds_zones_5m.get("supply_zones", []) if int(z.get("retest_count", 0)) == 0 and not z.get("is_broken")],
+        key=lambda s: abs(current_price - s["zone_low"]),
+    )
 
     # 4. Direction-Aware Multi-Swing Fibonacci Engine (PineScript V3 ZigZag: pivot_legs=10, min_rev=1.0%, confirmed swings only)
     zz_pivots = detect_zigzag_pivots(bars_15m, pivot_legs=10, min_deviation_pct=1.0) if len(bars_15m) >= 25 else []
@@ -1285,9 +1348,9 @@ def scan_gold_setup() -> Dict[str, Any]:
         else:
             below_demands = [d for d in demands if d["zone_high"] < current_price]
             if below_demands:
-                target_tp = below_demands[0]["zone_high"] + (current_atr * 0.35)
+                target_tp = below_demands[0]["zone_high"] + (current_atr * 0.35) + live_spread
             else:
-                target_tp = current_price - (current_atr * 2.0)
+                target_tp = current_price - (current_atr * 2.0) + live_spread
 
             calculated_risk = max((nearest_supply["zone_high"] + (current_atr * 0.35)) - current_price, 3.0)
             ideal_realistic_tp = current_price - (calculated_risk * 2.0)
@@ -1484,6 +1547,136 @@ def scan_gold_setup() -> Dict[str, Any]:
                     direction = "SELL"
                     setup_reason = f"แนวรับเดิมหลุดและสลับบทบาทเป็นแนวต้านใหม่ (Role Reversal) ยืนยันด้วยแท่งปิด {trigger_tf} ที่ {closest_rr.price_mid:.2f} พร้อม R:R {rr_ratio:.2f}"
 
+    nearest_m5_demand = next(
+        (d for d in m5_demands if d["zone_low"] <= current_price + (atr_5m * 0.25)),
+        m5_demands[0] if m5_demands else None,
+    )
+    nearest_m5_supply = next(
+        (s for s in m5_supplies if s["zone_high"] >= current_price - (atr_5m * 0.25)),
+        m5_supplies[0] if m5_supplies else None,
+    )
+
+    # D. Compact M5 Sub-Zone Limit Placement (SL <= $8.00 without waiting for confirmation candle)
+    if (
+        direction == "NEUTRAL"
+        and setup_type not in ("REJECTED_FALLING_KNIFE", "REJECTED_ROCKET_SURGE")
+        and not is_asian_session
+    ):
+        m5_candidates: List[Dict[str, Any]] = []
+
+        is_distinct_m5_d = (
+            nearest_m5_demand is not None
+            and (
+                nearest_demand is None
+                or abs(nearest_m5_demand["zone_low"] - nearest_demand["zone_low"]) > 0.01
+                or abs(nearest_m5_demand["zone_high"] - nearest_demand["zone_high"]) > 0.01
+            )
+        )
+        if is_distinct_m5_d and not strong_bear_trend and not m15_choch_bear:
+            zd = nearest_m5_demand
+            m5_sl = round(zd["zone_low"] - _m5_structural_sl_buffer(bars_5m, "BUY", atr_5m), 2)
+            # Prefer zone_mid (50%), or zone edge if price is close or SL distance needs >= MIN_GOLD_SL_USD
+            cand_entry = round(zd["zone_mid"], 2)
+            if cand_entry >= current_price:
+                cand_entry = round(min(zd["zone_high"], current_price - max(live_spread, 0.25)), 2)
+            if (cand_entry - m5_sl) < MIN_GOLD_SL_USD and zd["zone_high"] < current_price:
+                cand_entry = round(zd["zone_high"], 2)
+            sl_dist_m5 = cand_entry - m5_sl
+            if cand_entry < current_price and MIN_GOLD_SL_USD <= sl_dist_m5 <= MAX_GOLD_SL_USD:
+                opp_supplies = [
+                    s["zone_low"] for s in (m5_supplies + supplies)
+                    if s["zone_low"] > cand_entry
+                ]
+                m5_tp = _pick_structural_tp(
+                    "BUY",
+                    cand_entry,
+                    sl_dist_m5,
+                    [max(b.high for b in bars_5m[-25:-1])] if len(bars_5m) >= 10 else [],
+                    atr_5m * 0.30,
+                    hard_levels=opp_supplies,
+                )
+                rew_dist_m5 = m5_tp - cand_entry
+                rr_m5 = (rew_dist_m5 / sl_dist_m5) if sl_dist_m5 > 0 else 0.0
+                if rr_m5 >= MIN_GOLD_RR_RATIO:
+                    m5_candidates.append({
+                        "dist": abs(current_price - cand_entry),
+                        "dir": "BUY",
+                        "status": "ACTIONABLE_BUY_LIMIT",
+                        "entry": cand_entry,
+                        "sl": m5_sl,
+                        "tp": m5_tp,
+                        "risk": sl_dist_m5,
+                        "reward": rew_dist_m5,
+                        "rr": rr_m5,
+                        "zone": zd,
+                    })
+
+        is_distinct_m5_s = (
+            nearest_m5_supply is not None
+            and (
+                nearest_supply is None
+                or abs(nearest_m5_supply["zone_low"] - nearest_supply["zone_low"]) > 0.01
+                or abs(nearest_m5_supply["zone_high"] - nearest_supply["zone_high"]) > 0.01
+            )
+        )
+        if is_distinct_m5_s and not strong_bull_trend and not m15_choch_bull:
+            zs = nearest_m5_supply
+            m5_sl = round(zs["zone_high"] + _m5_structural_sl_buffer(bars_5m, "SELL", atr_5m) + live_spread, 2)
+            cand_entry = round(zs["zone_mid"], 2)
+            if cand_entry <= current_price:
+                cand_entry = round(max(zs["zone_low"], current_price + max(live_spread, 0.25)), 2)
+            if (m5_sl - cand_entry) < MIN_GOLD_SL_USD and zs["zone_low"] > current_price:
+                cand_entry = round(zs["zone_low"], 2)
+            sl_dist_m5 = m5_sl - cand_entry
+            if cand_entry > current_price and MIN_GOLD_SL_USD <= sl_dist_m5 <= MAX_GOLD_SL_USD:
+                opp_demands = [
+                    d["zone_high"] for d in (m5_demands + demands)
+                    if d["zone_high"] < cand_entry
+                ]
+                m5_tp = _pick_structural_tp(
+                    "SELL",
+                    cand_entry,
+                    sl_dist_m5,
+                    [min(b.low for b in bars_5m[-25:-1])] if len(bars_5m) >= 10 else [],
+                    atr_5m * 0.30 + live_spread,
+                    hard_levels=opp_demands,
+                )
+                rew_dist_m5 = cand_entry - m5_tp
+                rr_m5 = (rew_dist_m5 / sl_dist_m5) if sl_dist_m5 > 0 else 0.0
+                if rr_m5 >= MIN_GOLD_RR_RATIO:
+                    m5_candidates.append({
+                        "dist": abs(cand_entry - current_price),
+                        "dir": "SELL",
+                        "status": "ACTIONABLE_SELL_LIMIT",
+                        "entry": cand_entry,
+                        "sl": m5_sl,
+                        "tp": m5_tp,
+                        "risk": sl_dist_m5,
+                        "reward": rew_dist_m5,
+                        "rr": rr_m5,
+                        "zone": zs,
+                    })
+
+        if m5_candidates:
+            best_m5 = min(m5_candidates, key=lambda c: c["dist"])
+            if best_m5["dist"] <= max(atr_5m * 1.8, current_atr * 0.8):
+                setup_type = best_m5["status"]
+                direction = best_m5["dir"]
+                order_execution_mode = "LIMIT"
+                trigger_tf = "5m_ZONE_LIMIT"
+                target_entry = best_m5["entry"]
+                target_sl = best_m5["sl"]
+                target_tp = best_m5["tp"]
+                risk_usd = best_m5["risk"]
+                reward_usd = best_m5["reward"]
+                rr_ratio = best_m5["rr"]
+                z_ref = best_m5["zone"]
+                setup_reason = (
+                    f"🎯 วาง {direction} LIMIT บนโซนย่อย M5 ({z_ref['pattern']} ${z_ref['zone_low']:.2f}-${z_ref['zone_high']:.2f}) "
+                    f"เข้าที่ ${target_entry:.2f} | SL ${target_sl:.2f} (ระยะ ${risk_usd:.2f} <= ${MAX_GOLD_SL_USD:.2f}) | "
+                    f"TP ${target_tp:.2f} (R:R {rr_ratio:.2f})"
+                )
+
     active_login = adapter.mt5_client.account_info.get("login") if adapter.mt5_client.account_info else 434552387
     if active_login not in (434552387, 160219615):
         active_login = 434552387
@@ -1504,6 +1697,7 @@ def scan_gold_setup() -> Dict[str, Any]:
         "spread": round(float(live_spread), 2),
         "current_atr": round(float(current_atr), 2),
         "atr_15m": round(float(current_atr), 2),
+        "atr_5m": round(float(atr_5m), 2),
         "live_bar_range": live_bar_range,
         "target_account": active_login,
         "account_label": account_label,
@@ -1523,6 +1717,10 @@ def scan_gold_setup() -> Dict[str, Any]:
         "supply_zones": supplies,
         "nearest_demand": nearest_demand,
         "nearest_supply": nearest_supply,
+        "m5_demand_zones": m5_demands,
+        "m5_supply_zones": m5_supplies,
+        "nearest_m5_demand": nearest_m5_demand,
+        "nearest_m5_supply": nearest_m5_supply,
         "fibo_golden_zone": best_fibo,
         "fibo_buy": best_fibo_buy,
         "fibo_sell": best_fibo_sell,
@@ -1544,5 +1742,6 @@ def scan_gold_setup() -> Dict[str, Any]:
         "pullback_entry_recommended": pullback_entry_recommended,
         "setup_reason": setup_reason,
         "order_block_excluded": True,
-        "antigravity_command": f"python -m src.execution.agent_bridge execute --symbol {resolved} --direction {direction} --volume {0.06 if is_cent_account else 0.01} --sl {target_sl:.2f} --tp {target_tp:.2f}" if direction != "NEUTRAL" else "N/A (รอจังหวะเข้าโซน)"
+        "antigravity_command": f"python -m src.execution.agent_bridge execute --symbol {resolved} --direction {direction} --volume {0.12 if is_cent_account else 0.01} --sl {target_sl:.2f} --tp {target_tp:.2f}" if direction != "NEUTRAL" else "N/A (รอจังหวะเข้าโซน)"
     }
+

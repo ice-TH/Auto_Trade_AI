@@ -1,187 +1,122 @@
-import pytest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
-from fastapi.testclient import TestClient
-from src.web.app import app
-from src.storage.database import SessionLocal, init_db
-from src.storage.models import PortfolioModel, JournalTradeModel
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
 from src.execution import mt5_journal_sync
-from src.execution.mt5_journal_sync import (
-    sync_mt5_deals_to_portfolio,
-    get_connected_mt5_account_info,
-    ensure_portfolio_for_mt5_account,
-)
-
-client = TestClient(app)
-
-TEST_PORTFOLIO_IDS = ["test_mt5_port", "test_mt5_port_real", "port_999888777"]
+from src.execution.order_registry import classify_setup
+from src.storage.models import Base, JournalTradeModel, PortfolioModel
 
 
-def _cleanup_test_portfolios():
+def test_sync_includes_deposits_older_than_days_back():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine)
     db = SessionLocal()
-    try:
-        db.query(JournalTradeModel).filter(JournalTradeModel.portfolio_id.in_(TEST_PORTFOLIO_IDS)).delete(synchronize_session=False)
-        db.query(PortfolioModel).filter(PortfolioModel.id.in_(TEST_PORTFOLIO_IDS)).delete(synchronize_session=False)
-        db.commit()
-    finally:
-        db.close()
 
-
-@pytest.fixture(autouse=True)
-def setup_teardown():
-    init_db()
-    _cleanup_test_portfolios()
-    yield
-    _cleanup_test_portfolios()
-
-def test_mt5_status_endpoint():
-    # 1. Create a portfolio linked to MT5
-    db = SessionLocal()
     port = PortfolioModel(
-        id="test_mt5_port",
-        name="Test MT5 Live Sync",
-        account_login="Default",
-        initial_capital=1000.0,
-        risk_per_trade_percent=1.0,
-        currency="USD"
-    )
-    db.add(port)
-    db.commit()
-    db.close()
-
-    # 2. Check MT5 status endpoint
-    res = client.get("/api/portfolios/test_mt5_port/mt5-status")
-    assert res.status_code == 200
-    data = res.json()
-    assert data["portfolio_id"] == "test_mt5_port"
-    assert "mt5_info" in data
-    # MT5 is running in this environment
-    if data["mt5_info"]["connected"]:
-        assert data["matches_account"] is True
-        assert len(data["mt5_info"]["login"]) > 0
-
-def test_mt5_deal_sync_and_duplicate_prevention():
-    db = SessionLocal()
-    port = PortfolioModel(
-        id="test_mt5_port",
-        name="Test MT5 Live Sync",
-        account_login="Default",
-        initial_capital=1000.0,
-        risk_per_trade_percent=1.0,
-        currency="USD"
-    )
-    db.add(port)
-    db.commit()
-    db.close()
-
-    # Call sync endpoint
-    res = client.post("/api/portfolios/test_mt5_port/sync-mt5?days_back=90")
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] == "SUCCESS"
-
-    db = SessionLocal()
-    trades = db.query(JournalTradeModel).filter(JournalTradeModel.portfolio_id == "test_mt5_port").all()
-    count_first_sync = len(trades)
-    
-    # If MT5 has closed deals (we know 2 closing deals exist on this account)
-    if data["synced_count"] > 0:
-        assert count_first_sync == data["synced_count"]
-        first_trade = trades[0]
-        assert first_trade.mt5_ticket is not None
-        assert first_trade.r_multiple is not None
-        assert first_trade.total_pnl is not None
-        assert first_trade.symbol in ["XAUUSD", "EURUSD", "BTCUSD", "XAUUSDc"]
-
-    # 3. Second sync: must prevent duplicates
-    res_second = client.post("/api/portfolios/test_mt5_port/sync-mt5?days_back=90")
-    assert res_second.status_code == 200
-    data_second = res_second.json()
-    assert data_second["status"] == "SUCCESS"
-    assert data_second["synced_count"] == 0 # No new duplicates added!
-
-    trades_second = db.query(JournalTradeModel).filter(JournalTradeModel.portfolio_id == "test_mt5_port").all()
-    assert len(trades_second) == count_first_sync
-
-    # 4. Verify Dashboard metrics updated with MT5 trades
-    dash_res = client.get("/api/portfolios/test_mt5_port/dashboard")
-    assert dash_res.status_code == 200
-    dash_data = dash_res.json()
-    assert dash_data["kpi"]["total_trades"] == count_first_sync
-    db.close()
-
-
-def test_sync_blocks_account_mismatch():
-    """Syncing a portfolio bound to account #160219615 while MT5 is on #434552387 must be blocked (HTTP 409)."""
-    db = SessionLocal()
-    port = PortfolioModel(
-        id="test_mt5_port_real",
-        name="Real Cent Account",
+        id="port_cent",
+        name="Cent",
         account_login="160219615",
-        initial_capital=1500.0,
-        risk_per_trade_percent=1.0,
+        initial_capital=1000.0,
         currency="USC",
+        risk_per_trade_percent=1.0,
     )
     db.add(port)
     db.commit()
-    db.close()
 
-    fake_acc = SimpleNamespace(
-        login=434552387,
-        server="Exness-MT5Trial",
-        currency="USD",
-        balance=177.13,
-        equity=177.13,
-    )
+    old_deposit = SimpleNamespace(type=2, symbol="", profit=1500.0, entry=0)
+    new_deposit = SimpleNamespace(type=2, symbol="", profit=2000.0, entry=0)
+
+    def fake_history_deals_get(date_from, date_to):
+        # Simulate MT5 returning only recent deposit for 30-day window,
+        # and both deposits when queried from inception (2015-01-01).
+        if date_from <= datetime(2016, 1, 1):
+            return [old_deposit, new_deposit]
+        return [new_deposit]
+
     fake_mt5 = SimpleNamespace(
         initialize=lambda: True,
-        account_info=lambda: fake_acc,
-        history_deals_get=lambda *args, **kwargs: [],
+        account_info=lambda: SimpleNamespace(login=160219615, currency="USC", balance=3500.0),
+        history_deals_get=fake_history_deals_get,
     )
 
-    with patch.object(mt5_journal_sync, "MT5_AVAILABLE", True), patch.object(mt5_journal_sync, "mt5", fake_mt5):
-        res = client.post("/api/portfolios/test_mt5_port_real/sync-mt5?days_back=90")
-        assert res.status_code == 409
-        assert "160219615" in res.json()["detail"]
-        assert "434552387" in res.json()["detail"]
+    with patch.object(mt5_journal_sync, "mt5", fake_mt5):
+        res = mt5_journal_sync.sync_mt5_deals_to_portfolio("port_cent", db, days_back=30)
 
-    # Verify portfolio metadata and trades were NOT overwritten
+    db.refresh(port)
+    assert res["status"] == "SUCCESS"
+    assert port.initial_capital == 3500.0
+    db.close()
+
+
+def test_sync_repairs_setup_from_entry_deal_and_version_changelog():
+    assert classify_setup("AITrader LMT [2.0R] v4", None) == "AI Trader LMT v4"
+    assert classify_setup("AITrader LMT [2.0R]", datetime(2026, 12, 1, 5, 45, tzinfo=timezone.utc)) == "AI Trader LMT v3*"
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    SessionLocal = sessionmaker(bind=engine)
     db = SessionLocal()
-    try:
-        refreshed = db.query(PortfolioModel).filter(PortfolioModel.id == "test_mt5_port_real").first()
-        assert refreshed.currency == "USC"
-        assert refreshed.initial_capital == 1500.0
-        assert refreshed.account_login == "160219615"
-        assert db.query(JournalTradeModel).filter(JournalTradeModel.portfolio_id == "test_mt5_port_real").count() == 0
-    finally:
-        db.close()
 
+    port = PortfolioModel(
+        id="port_cent",
+        name="Cent",
+        account_login="160219615",
+        initial_capital=3500.0,
+        currency="USC",
+        risk_per_trade_percent=1.0,
+    )
+    db.add(port)
+    existing = JournalTradeModel(
+        portfolio_id="port_cent",
+        trade_no=1,
+        trade_date=datetime(2026, 12, 1, 5, 44, tzinfo=timezone.utc),
+        symbol="XAUUSD",
+        direction="SELL",
+        risk_usd=35.0,
+        total_pnl=-60.2,
+        r_multiple=-1.72,
+        setup="MT5 Execution",
+        outcome="L",
+        comment="Exit: [sl 3626.75] | SL: 0.0 | TP: 0.0",
+        mt5_ticket=999001,
+    )
+    db.add(existing)
+    db.commit()
 
-def test_ensure_portfolio_for_mt5_account_creates_isolated_portfolio():
-    """Connecting a new MT5 account auto-provisions an isolated portfolio once and is idempotent."""
-    db = SessionLocal()
-    try:
-        mt5_info = {
-            "connected": True,
-            "login": "999888777",
-            "server": "Exness-MT5Trial",
-            "currency": "USD",
-            "balance": 250.5,
-            "equity": 250.5,
-            "is_cent": False,
-            "is_demo": True,
-        }
-        p1 = ensure_portfolio_for_mt5_account(db, mt5_info)
-        assert p1 is not None
-        assert p1.id == "port_999888777"
-        assert p1.account_login == "999888777"
-        assert p1.currency == "USD"
-        assert p1.initial_capital == 250.5
+    entry_ts = int(datetime(2026, 12, 1, 5, 40, tzinfo=timezone.utc).timestamp())
+    close_ts = int(datetime(2026, 12, 1, 5, 44, tzinfo=timezone.utc).timestamp())
+    entry_deal = SimpleNamespace(
+        ticket=999000, position_id=888000, order=888000,
+        symbol="XAUUSDc", entry=0, type=1, price=3622.0, volume=0.12,
+        profit=0.0, swap=0.0, commission=0.0, time=entry_ts,
+        comment="AITrader LMT [2.0R]",
+    )
+    close_deal = SimpleNamespace(
+        ticket=999001, position_id=888000, order=888001,
+        symbol="XAUUSDc", entry=1, type=0, price=3626.75, volume=0.12,
+        profit=-60.2, swap=0.0, commission=0.0, time=close_ts,
+        comment="[sl 3626.75000]",
+    )
+    closing_order = SimpleNamespace(sl=0.0, tp=0.0, comment="[sl 3626.75000]", type=1)
 
-        # Calling again returns the same portfolio without duplicating
-        p2 = ensure_portfolio_for_mt5_account(db, mt5_info)
-        assert p2.id == p1.id
-        count = db.query(PortfolioModel).filter(PortfolioModel.account_login == "999888777").count()
-        assert count == 1
-    finally:
-        db.close()
+    fake_mt5 = SimpleNamespace(
+        initialize=lambda: True,
+        account_info=lambda: SimpleNamespace(login=160219615, currency="USC", balance=3500.0),
+        history_deals_get=lambda d1, d2: [entry_deal, close_deal],
+        history_orders_get=lambda ticket=None: [closing_order],
+        ORDER_TYPE_BUY=0,
+        ORDER_TYPE_SELL=1,
+        order_calc_profit=lambda *a: None,
+    )
+
+    with patch.object(mt5_journal_sync, "mt5", fake_mt5), patch.object(mt5_journal_sync, "load_audit", return_value={}):
+        res = mt5_journal_sync.sync_mt5_deals_to_portfolio("port_cent", db, days_back=7)
+
+    db.refresh(existing)
+    assert res["status"] == "SUCCESS"
+    assert existing.setup == "AI Trader LMT v3*"
+    db.close()

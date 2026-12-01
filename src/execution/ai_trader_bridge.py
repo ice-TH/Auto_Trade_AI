@@ -18,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.data.base import TimeFrame
 from src.data.mt5_adapter import MT5DataAdapter
 from src.execution.mt5_client import MT5Client, mt5_client
+from src.execution.order_registry import STRATEGY_VERSION, record_order
 from src.analysis.gold_strategy import MIN_GOLD_SL_USD, MAX_GOLD_SL_USD, MIN_GOLD_RR_RATIO, scan_gold_setup
 from src.analysis.gold_position_manager import manage_gold_positions
 from src.analysis.gold_ai_context import (
@@ -59,7 +60,7 @@ def _resolve_gold_account_and_symbol(cli: MT5Client, adapter: Optional[MT5DataAd
         cli.connect()
     login = cli.account_info.get("login") if cli.account_info else None
     if login == 160219615:
-        return {"login": login, "symbol": "XAUUSDc", "locked_volume": 0.06}
+        return {"login": login, "symbol": "XAUUSDc", "locked_volume": 0.12}
     adp = adapter or MT5DataAdapter()
     resolved = adp._resolve_symbol("XAUUSD") if cli.is_connected else "XAUUSDm"
     return {"login": login or 434552387, "symbol": resolved or "XAUUSDm", "locked_volume": 0.01}
@@ -78,7 +79,7 @@ def validate_ai_gold_order(
 ) -> Dict[str, Any]:
     """
     Hard Risk Gate enforced strictly in code before ANY AI Trader order reaches MT5:
-    1. Locks Lot Size (0.06 on Cent #160219615, 0.01 on Demo) & Symbol Whitelist
+    1. Locks Lot Size (0.12 on Cent #160219615, 0.01 on Demo) & Symbol Whitelist
     2. Enforces Single-Position Guard (max 1 open Gold position)
     3. Blocks News Blackout, Rollover Blackout, and Spread > $0.40
     4. Enforces Hard SL > 0, directional geometry, SL Distance <= $8.00, and R:R >= 1.50
@@ -267,8 +268,20 @@ def ai_place_market(
         volume=gate["locked_volume"],
         sl_price=gate["sl"],
         tp_price=gate["tp"],
-        comment=f"AITrader MKT [{gate['rr_ratio']:.1f}R]",
+        comment=f"AITrader MKT [{gate['rr_ratio']:.1f}R] {STRATEGY_VERSION}"[:31],
     )
+    if order_res.get("success"):
+        record_order(
+            ticket=order_res.get("ticket"),
+            source="AITrader",
+            kind="MKT",
+            direction=gate["direction"],
+            entry=float(order_res.get("price", gate["entry"])),
+            sl=gate["sl"],
+            tp=gate["tp"],
+            rr=gate["rr_ratio"],
+            reason=reason,
+        )
     audit = None
     if save_chart and order_res.get("success"):
         audit = _save_execution_visual_audit(
@@ -340,10 +353,21 @@ def ai_place_limit(
         sl_price=gate["sl"],
         tp_price=gate["tp"],
         expiry_minutes=ttl_clamped,
-        comment=f"AITrader LMT [{gate['rr_ratio']:.1f}R]",
+        comment=f"AITrader LMT [{gate['rr_ratio']:.1f}R] {STRATEGY_VERSION}"[:31],
     )
     if order_res.get("success") and order_res.get("ticket"):
         _AI_LIMIT_RENEWALS[int(order_res["ticket"])] = 0
+        record_order(
+            ticket=order_res["ticket"],
+            source="AITrader",
+            kind="LMT",
+            direction=gate["direction"],
+            entry=gate["entry"],
+            sl=gate["sl"],
+            tp=gate["tp"],
+            rr=gate["rr_ratio"],
+            reason=reason,
+        )
 
     audit = None
     if save_chart and order_res.get("success"):

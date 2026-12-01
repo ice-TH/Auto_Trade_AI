@@ -1,4 +1,4 @@
-from datetime import datetime, timezone, timedelta
+﻿from datetime import datetime, timezone, timedelta
 from unittest.mock import patch, MagicMock
 from src.data.base import Bar, TimeFrame
 from src.analysis.gold_strategy import (
@@ -267,3 +267,15 @@ def test_gold_strategy_m5_rejection_trigger_priority():
         assert setup["trigger_timeframe"] == "M5"
         assert setup["m5_rejection_detected"] is True
         assert setup["recommended_sl"] == 3612.75
+
+
+def test_pick_structural_tp_uses_structure_and_respects_hard_zone():
+    from src.analysis.gold_strategy import _pick_structural_tp as p
+    assert p('BUY', 3600, 4, [], 1) == 3608.0  # no structure -> 2R
+    assert p('BUY', 3600, 4, [3610], 1) == 3609.0  # swing within 2.5R -> front-run
+    assert p('BUY', 3600, 4, [3640], 1) == 3608.0  # structure beyond 2.5R -> stays at 2R
+    assert p('BUY', 3600, 4, [3610], 1, hard_levels=[3605]) == 3604.0  # zone blocks < 1.5R -> R:R gate rejects
+    assert p('SELL', 3600, 4, [3590], 1.5) == 3591.5
+
+
+

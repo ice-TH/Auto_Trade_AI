@@ -226,8 +226,9 @@ def scan_gold_strategy(manage_limits: bool = True, manage_positions: bool = True
                     ]
                     if len(open_pos) == 0:
                         current_login = cli.account_info.get("login") if cli.account_info else None
-                        trade_vol = 0.06 if current_login == 160219615 else 0.01
-                        exec_comment = f"AutoGold [{status}]"
+                        trade_vol = 0.12 if current_login == 160219615 else 0.01
+                        from src.execution.order_registry import STRATEGY_VERSION, record_order
+                        exec_comment = f"AutoGold [{status}] {STRATEGY_VERSION}"[:31]
                         order_res = cli.send_order(
                             symbol=sym,
                             direction=direction,
@@ -238,6 +239,17 @@ def scan_gold_strategy(manage_limits: bool = True, manage_positions: bool = True
                         )
                         # Cancel any leftover pending limit orders immediately to prevent double-fill
                         if order_res.get("success"):
+                            record_order(
+                                ticket=order_res.get("ticket"),
+                                source="AutoGold",
+                                kind="MKT",
+                                direction=direction,
+                                entry=float(order_res.get("price", res.get("recommended_entry") or 0.0)),
+                                sl=sl,
+                                tp=tp,
+                                rr=float(res.get("rr_ratio") or 0.0),
+                                reason=status,
+                            )
                             for po in cli.get_pending_orders(sym):
                                 cli.cancel_pending_order(po["ticket"])
                         res["auto_market_execution"] = order_res

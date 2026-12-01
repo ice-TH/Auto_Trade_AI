@@ -14,6 +14,7 @@ from typing import Dict, Any, Optional, List
 from datetime import datetime, timezone
 
 from src.execution.mt5_client import MT5Client, mt5_client
+from src.execution.order_registry import STRATEGY_VERSION, record_order
 from src.risk.news_guard import (
     is_news_blackout,
     is_rollover_blackout,
@@ -50,9 +51,10 @@ def _zone_passes_fibo_or_h1_rr_gate(zone: Dict[str, Any], fibo_obj: Optional[Dic
     """
     Require at least Fibo 38.2%-78.6% confluence (GOLDEN_ZONE or TREND_PULLBACK)
     or an H1/Daily Role Reversal before placing a Smart Limit order.
+    Compact fresh M5 sub-zones (timeframe == '5m') are also allowed for tight <= $8 SL scalps.
     If neither `fibo_confluence` nor `fibo_obj` is provided at all (minimal synthetic mock), allow legacy fallback.
     """
-    if zone.get("is_h1_role_reversal"):
+    if zone.get("is_h1_role_reversal") or zone.get("timeframe") == "5m":
         return True
     conf = zone.get("fibo_confluence")
     if isinstance(conf, dict) and len(conf) > 0:
@@ -75,15 +77,17 @@ def manage_gold_limits(
     symbol = gold_setup.get("mt5_symbol") or gold_setup.get("symbol", "XAUUSD")
     current_price = float(gold_setup.get("current_price", 0.0))
     current_atr = float(gold_setup.get("current_atr") or gold_setup.get("atr_15m", 3.0))
+    atr_5m = float(gold_setup.get("atr_5m") or max(current_atr * 0.45, 1.0))
+    trigger_tf = str(gold_setup.get("trigger_timeframe", ""))
     live_bar_range = float(gold_setup.get("live_bar_range", 0.0))
     setup_status = gold_setup.get("status", "NEUTRAL")
     direction = gold_setup.get("recommended_direction", "NEUTRAL")
     spread = float(gold_setup.get("spread", 0.20))
 
     # Lot Sizing based on Account Type
-    # Cent Account #160219615 is configured at exactly 0.06 Lot per user specification
+    # Cent Account #160219615 is configured at exactly 0.12 Lot per user specification
     current_login = cli.account_info.get("login") if cli.account_info else None
-    trade_volume = 0.06 if current_login == 160219615 else 0.01
+    trade_volume = 0.12 if current_login == 160219615 else 0.01
 
     actions_taken: List[str] = []
 
@@ -100,6 +104,13 @@ def manage_gold_limits(
 
     nearest_demand = gold_setup.get("nearest_demand") or (gold_setup.get("demand_zones", [None])[0] if gold_setup.get("demand_zones") else None)
     nearest_supply = gold_setup.get("nearest_supply") or (gold_setup.get("supply_zones", [None])[0] if gold_setup.get("supply_zones") else None)
+    nearest_m5_demand = gold_setup.get("nearest_m5_demand")
+    nearest_m5_supply = gold_setup.get("nearest_m5_supply")
+    if trigger_tf == "5m_ZONE_LIMIT":
+        if setup_status == "ACTIONABLE_BUY_LIMIT" and nearest_m5_demand:
+            nearest_demand = nearest_m5_demand
+        elif setup_status == "ACTIONABLE_SELL_LIMIT" and nearest_m5_supply:
+            nearest_supply = nearest_m5_supply
 
     # 3. Handle existing pending orders first (Reconciliation, Safety & Lease Renewal)
     for order in list(pending_orders):
@@ -299,12 +310,13 @@ def manage_gold_limits(
             sl_dist = discount_entry - sl_price
             rew_dist = tp_price - discount_entry
             rr = (rew_dist / sl_dist) if sl_dist > 0 else 0.0
+            req_buy_headroom = (atr_5m * 1.2) if nearest_demand.get("timeframe") == "5m" else (current_atr * 1.0)
 
             if (
                 0 < sl_dist <= MAX_GOLD_SL_USD
                 and rr >= MIN_GOLD_RR_RATIO
                 and discount_entry < current_price
-                and buy_headroom >= (current_atr * 1.0)
+                and buy_headroom >= req_buy_headroom
             ):
                 res = cli.send_limit_order(
                     symbol=symbol,
@@ -314,7 +326,7 @@ def manage_gold_limits(
                     sl_price=sl_price,
                     tp_price=tp_price,
                     expiry_minutes=DEFAULT_EXPIRY_MINUTES,
-                    comment=limit_comment
+                    comment=f"{limit_comment[:27]} {STRATEGY_VERSION}"[:31]
                 )
                 if res.get("success"):
                     placed_in_this_cycle = True
@@ -323,6 +335,17 @@ def manage_gold_limits(
                         "renewal_count": 0,
                         "created_at": datetime.now(timezone.utc)
                     }
+                    record_order(
+                        ticket=new_ticket,
+                        source="SmartBuyLimit",
+                        kind="LMT",
+                        direction="BUY",
+                        entry=discount_entry,
+                        sl=sl_price,
+                        tp=tp_price,
+                        rr=rr,
+                        reason=limit_comment,
+                    )
                     actions_taken.append(f"PLACED BUY_LIMIT #{new_ticket} ที่ ${discount_entry:.2f} ({limit_comment}, SL: ${sl_price:.2f}, Moat: ${sl_dist:.2f}, R:R: {rr:.2f})")
 
         # B. Sell Limit Evaluation (Mutually exclusive with Buy Limit!)
@@ -387,21 +410,22 @@ def manage_gold_limits(
                 sl_price = round(nearest_supply["zone_high"] + (current_atr * 0.75) + max(spread, 0.0), 2)
                 sl_dist = sl_price - discount_entry
 
-                target_tp = round(discount_entry - (sl_dist * 2.0), 2)
+                target_tp = round(discount_entry - (sl_dist * 2.0) + max(spread, 0.0), 2)
                 if nearest_demand and nearest_demand["zone_high"] < discount_entry:
-                    target_tp = max(target_tp, round(nearest_demand["zone_high"] + (current_atr * 0.35), 2))
+                    target_tp = max(target_tp, round(nearest_demand["zone_high"] + (current_atr * 0.35) + max(spread, 0.0), 2))
                 tp_price = target_tp
 
             sell_headroom = (discount_entry - nearest_demand["zone_high"]) if (nearest_demand and nearest_demand["zone_high"] < discount_entry) else 999.0
             sl_dist = sl_price - discount_entry
             rew_dist = discount_entry - tp_price
             rr = (rew_dist / sl_dist) if sl_dist > 0 else 0.0
+            req_sell_headroom = (atr_5m * 1.2) if nearest_supply.get("timeframe") == "5m" else (current_atr * MIN_HEADROOM_ATR_MULT)
 
             if (
                 0 < sl_dist <= MAX_GOLD_SL_USD
                 and rr >= MIN_GOLD_RR_RATIO
                 and discount_entry > current_price
-                and sell_headroom >= (current_atr * MIN_HEADROOM_ATR_MULT)
+                and sell_headroom >= req_sell_headroom
             ):
                 res = cli.send_limit_order(
                     symbol=symbol,
@@ -411,7 +435,7 @@ def manage_gold_limits(
                     sl_price=sl_price,
                     tp_price=tp_price,
                     expiry_minutes=DEFAULT_EXPIRY_MINUTES,
-                    comment=limit_comment
+                    comment=f"{limit_comment[:27]} {STRATEGY_VERSION}"[:31]
                 )
                 if res.get("success"):
                     new_ticket = res.get("ticket")
@@ -419,6 +443,17 @@ def manage_gold_limits(
                         "renewal_count": 0,
                         "created_at": datetime.now(timezone.utc)
                     }
+                    record_order(
+                        ticket=new_ticket,
+                        source="SmartSellLimit",
+                        kind="LMT",
+                        direction="SELL",
+                        entry=discount_entry,
+                        sl=sl_price,
+                        tp=tp_price,
+                        rr=rr,
+                        reason=limit_comment,
+                    )
                     actions_taken.append(f"PLACED SELL_LIMIT #{new_ticket} ที่ ${discount_entry:.2f} ({limit_comment}, SL: ${sl_price:.2f}, Moat: ${sl_dist:.2f}, R:R: {rr:.2f})")
 
     return {

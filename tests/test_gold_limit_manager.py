@@ -323,3 +323,46 @@ def test_manage_gold_limits_skips_shallow_zone_without_fibo_unless_h1_role_rever
         assert res_ok["active_pending_count"] == 1
         assert any("Fibo 38.2-50%" in a for a in res_ok["actions_taken"])
         assert client.get_pending_orders("XAUUSDc")[0]["price"] == 3618.50
+
+
+def test_manage_gold_limits_places_compact_m5_zone_limit_with_tight_sl():
+    """Compact M5 sub-zones (width <= M5 ATR) should place Limit Orders with SL <= $8.00 even when M15 ATR is wide ($12+)."""
+    client = MT5Client()
+    client.is_connected = False
+    _PENDING_ORDER_METADATA.clear()
+
+    p1, p2, p3 = _peaceful_guards()
+    with p1, p2, p3:
+        m5_setup = {
+            "symbol": "XAUUSDc",
+            "current_price": 3633.00,
+            "current_atr": 12.18,
+            "atr_5m": 4.40,
+            "status": "ACTIONABLE_SELL_LIMIT",
+            "trigger_timeframe": "5m_ZONE_LIMIT",
+            "recommended_direction": "SELL",
+            "recommended_entry": 3636.50,
+            "recommended_sl": 3641.20,
+            "recommended_tp": 3627.10,
+            "spread": 0.20,
+            "nearest_supply": {
+                "zone_high": 3660.00,
+                "zone_low": 3648.00,
+                "zone_mid": 3654.00,
+                "timeframe": "15m",
+            },
+            "nearest_m5_supply": {
+                "zone_high": 3638.80,
+                "zone_low": 3634.50,
+                "zone_mid": 3636.50,
+                "timeframe": "5m",
+                "pattern": "RBD",
+            },
+        }
+        res = manage_gold_limits(m5_setup, client=client)
+        assert res["active_pending_count"] == 1
+        orders = client.get_pending_orders("XAUUSDc")
+        assert orders[0]["direction"] == "SELL"
+        assert orders[0]["price"] == 3636.50
+        assert orders[0]["sl"] == 3641.20
+        assert abs(orders[0]["sl"] - orders[0]["price"]) <= 8.00
