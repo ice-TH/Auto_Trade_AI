@@ -54,7 +54,30 @@ class Settings(BaseSettings):
     xau_max_spread_usd: float = 0.40
     btc_max_spread_usd: float = 18.0
 
+    # Strategy Versioning & Telemetry (Phase 1)
+    strategy_version: str = "v20261202-3"  # Format: vYYYYMMDD-n
+    enable_trade_telemetry: bool = True
+
+    # Risk-Based Lot Sizing Hard Gate (Phase 2)
+    enable_risk_based_lot_sizing: bool = True
+    xau_target_risk_pct: float = 2.81  # Calibrated to Cent 0.12 lot x $8 SL / 3420 USC
+    xau_max_lot: float = 0.24  # 2x legacy Cent lot (0.12); Demo remains capped at xau_demo_lot (0.01)
+
+    # Quantitative Market Regime Filter (Phase 3 — Advisory Only, unvalidated initial defaults)
+    enable_regime_filter: bool = True
+    regime_enforcement: str = "off"  # "off" = advisory only (never blocks orders)
+    regime_trend_adx_min: float = 25.0
+    regime_trend_chop_max: float = 50.0
+    regime_chop_adx_max: float = 20.0
+    regime_chop_index_min: float = 61.8
+
+    # Post-+1R Trade Management Telemetry & AI Tools (Phase 4 — Auto BE +1.0R unchanged, tools manual/AI-only)
+    enable_open_position_mfe_tracking: bool = True
+    enable_post_1r_tools: bool = True
+    trail_sl_min_buffer_usd: float = 0.15
+
 settings = Settings()
+STRATEGY_VERSION: str = settings.strategy_version
 
 # Ensure directories exist
 settings.data_dir.mkdir(parents=True, exist_ok=True)

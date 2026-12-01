@@ -52,7 +52,9 @@ flowchart TD
    - **ลำดับการฟันธงทันทีเมื่ออยู่ใน/จ่อโซน (`ZONE_PROXIMITY` หรือตรวจรอบปกติ):**
      1. ตรวจ `safety_guards.can_open_new_trade == true`
      2. ตรวจ `structure_map.approach_momentum` (`buy_side_status` สำหรับฝั่ง Demand หรือ `sell_side_status` สำหรับฝั่ง Supply):
-        - **กรณี `SAFE_TO_LIMIT` (ไม่ได้ลง/ขึ้นเร็วแรง):** **บังคับวาง `place-limit` ดักไว้เลยทันที!** โดยอ่านจาก `structure_map.limit_entry_candidates` ตามลำดับความสำคัญ 3 ระดับ:
+        - **กรณี `SAFE_TO_LIMIT` (ไม่ได้ลง/ขึ้นเร็วแรง):** เลือกคำสั่งตามตำแหน่งราคาปัจจุบันเทียบกับโซนทันที (ไม่ต้องรอแท่งกลับตัว):
+          * **ถ้าราคาเข้ามาอยู่ในโซนแล้ว** (และระยะ `SL` อยู่ในช่วง `$2.00–$8.00`, `R:R >= 1.50`, ไม่สวนเทรนด์) → **ยิง `place-market` ได้เลยทันที!** ไม่ต้องตั้ง Limit รอให้ราคาวกกลับมาชนอีกรอบจนพลาด TP
+          * **ถ้าราคายังไม่ถึงโซน** (และราคายังไม่เลยจุด TP) → **บังคับวาง `place-limit` ดักล่วงหน้าในโซนทันที!** โดยอ่านจาก `structure_map.limit_entry_candidates` ตามลำดับความสำคัญ:
           * **Tier 1 (`GOLDEN_ZONE_CONFLUENCE`):** โซนซ้อนทับ Fibo Golden Zone (61.8%–78.6%) → วาง Limit ที่ `fibo_650` (หรือถอยมาใช้ `61.8%` / `overlap_mid` อัตโนมัติ) ได้ทันที (`IMMEDIATE_LIMIT_RELAXED` ลดเกณฑ์รอแท่งยืนยันลง)
           * **Tier 2 (`NEARBY_GOLDEN_ZONE_SHIFT`):** โซนใกล้สุดไม่ซ้อนทับ แต่มีโซนอื่นในระยะ `<= 1.5x ATR` ที่ซ้อนทับ Golden Zone → ย้าย Limit ไปดักที่โซนซ้อนทับนั้นแทนโซนตื้น (ภายใต้ `SL <= $8.00` และ `R:R >= 1.50`)
           * **Tier 3 (`TREND_PULLBACK_FIBO` / `H1_ROLE_REVERSAL`):** โซนซ้อนทับแนว Fibo Pullback ที่ใช้งานได้จริง (`38.2% – 61.8%` เช่น `38.2%` หรือ `50.0%`) หรือเป็นแนว **H1 Role Reversal** → วาง Limit ที่ระดับ Fibo `50.0%` / `38.2%` หรือช่วง 35% ลึกเข้าโซน พร้อมให้ Smart Radar คุม Knife Guard ตลอดเวลา
@@ -62,9 +64,10 @@ flowchart TD
           * **ท่าที่ 3 (โซนย่อย M5 สดใหม่กลางกรอบกว้าง `M5_ZONE_PROXIMITY`):** เมื่อกรอบ M15 กว้างมากแต่เกิดโซนย่อย M5 สดใหม่ (`retest_count <= 1`) ให้ตรวจรูปกราฟสกรีนดง Chop หากโครงสร้างสะอาดให้ใช้ **`m5_buy_limit_zone` หรือ `m5_sell_limit_zone`** ดักรับทันที (แต่ถ้าเป็นดง Sideway/Chop ไม่น่าเข้า ให้รันเรดาร์ต่อด้วย `--sync-next-m5` เพื่อไม่ให้ปลุกซ้ำที่โซนย่อยเดิมในวินาทีที่ 0)
         - **กรณี `FAST_IMPULSE_WAIT` (แท่ง M5 กระชากแรง `>= 1.5x ATR` เนื้อตัน):** ห้ามวางขวางมีดตก ให้รัน `wait-for-trigger --poll 15 --sync-next-m5` เพื่อรอแค่จบแท่ง 5 นาทีปัจจุบัน (ไม่เกิน 1–5 นาที) แล้วกลับมาวาง Limit ทันทีที่แรงทุบชะลอตัว
 
-2. **ห้ามใช้ `--sniper-m5` นอนรอเฉยๆ 30 นาทีขณะมือเปล่า:**
-   - เมื่อวาง `place-limit` เสร็จแล้ว ให้รันเรดาร์เกียร์หลักพร้อม `--limit-approach-atr 0.35` เสมอ (Python Watchdog จะคอยชักออเดอร์หนีให้อัตโนมัติทุก 20 วินาทีหากจู่ๆ เกิดแท่งมีดตก และจะปลุก AI ด้วย `LIMIT_APPROACHING` ก่อนราคาชนออเดอร์)
-   - ใช้ `--sync-next-m5` เฉพาะตอนติด `FAST_IMPULSE_WAIT` เท่านั้น
+2. **ห้ามรอแท่ง M5 คอนเฟิร์มตอน `SAFE_TO_LIMIT` และห้ามใช้ `--sync-next-m5` วนปลุกทุก 5 นาที:**
+   - ถ้า `SAFE_TO_LIMIT` และมีโซนผ่าน `passes_hard_gate == true`: **ถ้าราคาอยู่ในโซนแล้วให้ยิง `place-market` ทันที / ถ้าราคายังไม่ถึงโซนให้วาง `place-limit` ดักล่วงหน้าทันที** (ห้ามยิง `place-market` ไล่ราคานอกโซน และไม่ต้องรอปิดแท่ง M5 จนราคาดีดหนี/SL เกิน `$8.00`)
+   - **ใช้เกียร์หลัก Smart Radar (`--poll 20 --max-wait 1800`) เป็นค่าเริ่มต้นเสมอ** ทั้งตอนมือเปล่าและหลังวาง Limit — Watchdog จะเช็คทุก 20 วินาทีด้วย 0 Token และ **ปลุก AI ทันทีเมื่อจำเป็น** (เช่น `ZONE_PROXIMITY`, `LIMIT_APPROACHING`, ราคาขยับแรง `>= 1.0x ATR`, หรือออเดอร์แมตช์/ปิด) โดยไม่ต้องรอครบ 5 นาทีหรือ 30 นาที
+   - ใช้ `--sync-next-m5` **เฉพาะตอนติด `FAST_IMPULSE_WAIT` (แท่ง M5 ทุบ/พุ่งแรง `>= 1.5x ATR` เนื้อตัน) เท่านั้น** เพื่อเลี่ยงการรับมีดตก
 
 3. **โหมดประหยัด Token (Token-Saving Context Mode — ค่ามาตรฐานแนะนำ):**
    - **รอบปกติ:** ดึงเฉพาะ JSON (`python -m src.execution.ai_trader_bridge context` ไม่ต้องใส่ `--chart` และไม่ต้อง `search_web` ข่าว)
@@ -73,9 +76,14 @@ flowchart TD
      2. แท่ง M5 กระชากแรงผิดปกติ (`range_x_atr >= 1.5` หรือ `max_recent_m5_range_x_atr >= 1.5`)
    - **รูปแบบการตอบกลับ:** สรุปสั้นกระชับที่สุด **ไม่เกิน 3–4 บรรทัดต่อรอบ** (ราคา & สภาวะ, สถานะพอร์ต/Limit, การตัดสินใจ, สถานะเรดาร์)
 
-4. **กฎเหล็กด้านตัวเลขและ `Hard Risk Gate`:**
-   - ใช้รูปภาพกราฟเพื่อเช็กทรง Sideway/Chop เท่านั้น ห้ามกะราคาด้วยสายตา ต้องใช้ตัวเลขจาก JSON 100%
-   - พอร์ต Cent `#160219615` ล็อก `XAUUSDc` ขนาด `0.06` Lot อัตโนมัติ, สูงสุด `1` ไม้, `Hard SL <= $8.00 USD`, `R:R >= 1.50`, และบล็อกทันทีเมื่อ `Spread > $0.40` หรือติด `News / Rollover Blackout`
+4. **กฎเหล็กด้านตัวเลข, `regime` และ `Hard Risk Gate`:**
+   - **พิจารณาบล็อก `regime` ใน JSON Context ก่อนเลือกวิธีเข้าไม้ทุกครั้ง** (ห้ามกะค่า ADX / Choppiness / Chop จากรูปกราฟเด็ดขาด):
+     * `TREND` (`ADX_M15 >= 25` และ `CHOP < 50`): ตามเทรนด์ได้เต็มรูปแบบ
+     * `RANGE_CHOP` (`ADX_M15 < 20` หรือ `CHOP > 61.8`): ระวัง/เลือกรอขอบโซนที่ชัดเจน ไม่ไล่ราคา (โหมดปัจจุบันเป็น Advisory — ระบบไม่บล็อกออเดอร์แต่จะบันทึกเตือน)
+     * `TRANSITION`: ใช้ดุลยพินิจร่วมกับโครงสร้าง M15/H1 และ `ema15_slope_x_atr`
+   - **บังคับเขียนเหตุผลเกี่ยวกับ `regime` ลงใน `--reason` (`ai_entry_reason`) ทุกไม้** เช่น `regime=TREND (ADX_M15=31.2, CHOP=42.5) ...` และส่ง `--entry-tier` / `--entry-pattern` เมื่อมีข้อมูล
+   - ใช้รูปภาพกราฟเพื่อเช็กทรงโครงสร้างเสริมเท่านั้น ห้ามกะราคาหรือค่าตัวชี้วัดด้วยสายตา ต้องใช้ตัวเลขจาก JSON 100%
+   - พอร์ต Cent `#160219615` คำนวณ Lot อัตโนมัติจาก `% ความเสี่ยง` (`XAU_TARGET_RISK_PCT`, เพดาน `XAU_MAX_LOT`) ส่วน Demo คงเพดาน `0.01` Lot, สูงสุด `1` ไม้, `Hard SL $2.00–$8.00 USD`, `R:R >= 1.50`, และบล็อกทันทีเมื่อ `Spread > $0.40` หรือติด `News / Rollover Blackout`
 
 ---
 
@@ -97,12 +105,17 @@ flowchart TD
   ```powershell
   python -m src.execution.ai_trader_bridge place-market --direction BUY --sl <SL> --tp <TP> --reason "<เหตุผลเชิงกลยุทธ์>"
   ```
-- **ขยับ SL ล็อกกำไร / ปรับ TP / ยกเลิก Limit / ปิดไม้หนีภัย:**
+- **ขยับ SL ล็อกกำไร / แบ่งปิดบางส่วน (`close-partial`) / ขยับ Trailing SL (`trail-sl`) / ยกเลิก Limit / ปิดไม้หนีภัย:**
   ```powershell
   python -m src.execution.ai_trader_bridge modify-sltp --ticket <ID> --sl <NEW_SL> --tp <NEW_TP> --reason "<เหตุผล>"
+  python -m src.execution.ai_trader_bridge close-partial --ticket <ID> --fraction 0.5 --reason "<เหตุผลเชิงกลยุทธ์>"
+  python -m src.execution.ai_trader_bridge trail-sl --ticket <ID> --sl <NEW_SL> --reason "<เหตุผลเชิงกลยุทธ์>"
   python -m src.execution.ai_trader_bridge cancel-limit --reason "<เหตุผล>"
   python -m src.execution.ai_trader_bridge close --ticket <ID> --reason "<เหตุผล>"
   ```
+- **กติกาการจัดการไม้หลัง `+1R` (อ่าน `floating_r_multiple`, `mfe_r`, `mae_r` จาก `portfolio_state.open_gold_positions`):**
+  - ระบบยังคง **Auto Break-Even `+1.0R` อัตโนมัติ** ไว้เหมือนเดิม (ไม่ทำ partial/trailing อัตโนมัติ)
+  - เมื่อ AI เลือกใช้ `close-partial` หรือ `trail-sl`: **ต้องอธิบายเหตุผล (`--reason`) ทุกครั้งที่ใช้**, **ห้ามขยับ SL ไปทางเสียเปรียบเด็ดขาด** (Hard Gate จะปฏิเสธทันทีหากถอย SL หรือชิดราคาปัจจุบันกว่า `Spread + $0.15`), และ `close-partial` ต้องเหลือ Lot `>= volume_min` เสมอ (หากถือ `0.01` lot บน Demo จะแบ่งปิดไม่ได้)
 
 ---
 

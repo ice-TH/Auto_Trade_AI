@@ -18,6 +18,7 @@ class MT5Client:
         self.is_connected: bool = False
         self.account_info: Dict[str, Any] = {}
         self.simulated_positions: List[Dict[str, Any]] = []
+        self.simulated_symbol_info: Dict[str, Dict[str, Any]] = {}
         self._sim_ticket_counter = 100000
 
     def connect(self) -> Dict[str, Any]:
@@ -108,6 +109,77 @@ class MT5Client:
             "point": info.point,
             "currency": info.currency_base,
             "trade_allowed": info.trade_mode == mt5.SYMBOL_TRADE_MODE_FULL
+        }
+
+    def get_symbol_sizing_info(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """
+        Fetch exact broker symbol sizing specs & live account balance for risk-based lot sizing.
+        NEVER guesses values if symbol_info or tick specs are unavailable — returns None.
+        """
+        if self.is_connected:
+            if not MT5_AVAILABLE:
+                return None
+            if not mt5.symbol_select(symbol, True):
+                return None
+            info = mt5.symbol_info(symbol)
+            acc = mt5.account_info()
+            if info is None or acc is None:
+                return None
+            tick_val = float(getattr(info, "trade_tick_value", 0.0) or 0.0)
+            tick_size = float(getattr(info, "trade_tick_size", 0.0) or 0.0)
+            contract_size = float(getattr(info, "trade_contract_size", 0.0) or 0.0)
+            vol_min = float(getattr(info, "volume_min", 0.0) or 0.0)
+            vol_max = float(getattr(info, "volume_max", 0.0) or 0.0)
+            vol_step = float(getattr(info, "volume_step", 0.0) or 0.0)
+            if tick_val <= 0.0 or tick_size <= 0.0 or vol_min <= 0.0 or vol_step <= 0.0:
+                return None
+            curr = str(getattr(acc, "currency", "") or "").upper()
+            server_low = str(getattr(acc, "server", "") or "").lower()
+            is_cent = (curr == "USC")
+            is_demo = (not is_cent) and ("demo" in server_low or "trial" in server_low)
+            self.account_info["balance"] = float(acc.balance)
+            self.account_info["equity"] = float(acc.equity)
+            self.account_info["currency"] = curr
+            return {
+                "symbol": symbol,
+                "trade_tick_value": tick_val,
+                "trade_tick_size": tick_size,
+                "trade_contract_size": contract_size,
+                "volume_min": vol_min,
+                "volume_max": vol_max if vol_max > 0 else vol_min,
+                "volume_step": vol_step,
+                "balance": float(acc.balance),
+                "currency": curr,
+                "is_cent": is_cent,
+                "is_demo": is_demo,
+            }
+
+        # Offline / mock test path: only return if explicitly injected into simulated_symbol_info
+        sim = self.simulated_symbol_info.get(symbol)
+        if not sim:
+            return None
+        tick_val = float(sim.get("trade_tick_value", 0.0) or 0.0)
+        tick_size = float(sim.get("trade_tick_size", 0.0) or 0.0)
+        vol_min = float(sim.get("volume_min", 0.0) or 0.0)
+        vol_step = float(sim.get("volume_step", 0.0) or 0.0)
+        if tick_val <= 0.0 or tick_size <= 0.0 or vol_min <= 0.0 or vol_step <= 0.0:
+            return None
+        curr = str(sim.get("currency") or self.account_info.get("currency") or "USD").upper()
+        bal = float(sim.get("balance") if sim.get("balance") is not None else (self.account_info.get("balance") or 0.0))
+        is_cent = bool(sim.get("is_cent", curr == "USC"))
+        is_demo = bool(sim.get("is_demo", (not is_cent) and self.account_info.get("is_demo", False)))
+        return {
+            "symbol": symbol,
+            "trade_tick_value": tick_val,
+            "trade_tick_size": tick_size,
+            "trade_contract_size": float(sim.get("trade_contract_size", 1.0 if is_cent else 100.0)),
+            "volume_min": vol_min,
+            "volume_max": float(sim.get("volume_max", 200.0)),
+            "volume_step": vol_step,
+            "balance": bal,
+            "currency": curr,
+            "is_cent": is_cent,
+            "is_demo": is_demo,
         }
 
     def send_order(
@@ -425,6 +497,84 @@ class MT5Client:
             self.simulated_positions.remove(existing)
             return {"success": True, "ticket": ticket, "message": f"Position #{ticket} closed successfully."}
         return {"success": False, "error": f"Position #{ticket} not found."}
+
+    def close_partial_position(
+        self,
+        ticket: int,
+        volume: float,
+        comment: str = "AITrader Partial",
+    ) -> Dict[str, Any]:
+        """
+        Partially close an active position by exact volume (strictly bound to `position=ticket`,
+        never opens an opposite position).
+        """
+        if volume <= 0.0:
+            return {"success": False, "error": f"Invalid partial close volume: {volume}"}
+
+        if self.is_connected:
+            pos_list = mt5.positions_get(ticket=ticket)
+            if not pos_list:
+                return {"success": False, "error": f"Position #{ticket} not found in MT5."}
+            pos = pos_list[0]
+            if volume >= float(pos.volume):
+                return {
+                    "success": False,
+                    "error": f"Partial volume ({volume}) must be strictly less than open volume ({pos.volume}).",
+                }
+            close_type = mt5.ORDER_TYPE_SELL if pos.type == mt5.ORDER_TYPE_BUY else mt5.ORDER_TYPE_BUY
+            tick = mt5.symbol_info_tick(pos.symbol)
+            if not tick:
+                return {"success": False, "error": f"Cannot get tick price for {pos.symbol}."}
+            close_price = tick.bid if close_type == mt5.ORDER_TYPE_SELL else tick.ask
+
+            req = {
+                "action": mt5.TRADE_ACTION_DEAL,
+                "position": int(ticket),
+                "symbol": pos.symbol,
+                "volume": float(volume),
+                "type": close_type,
+                "price": close_price,
+                "deviation": 20,
+                "magic": 202611,
+                "comment": str(comment or "AITrader Partial")[:31],
+                "type_time": mt5.ORDER_TIME_GTC,
+                "type_filling": mt5.ORDER_FILLING_IOC,
+            }
+            res = mt5.order_send(req)
+            if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+                err_msg = res.comment if res is not None else str(mt5.last_error())
+                return {"success": False, "error": f"Failed to partial-close position #{ticket}: {err_msg}"}
+            remaining = round(float(pos.volume) - float(volume), 8)
+            return {
+                "success": True,
+                "ticket": int(ticket),
+                "closed_volume": float(volume),
+                "remaining_volume": remaining,
+                "close_price": float(close_price),
+                "message": f"Partial closed {volume} lot of #{ticket} at ${close_price:.2f} (remaining {remaining} lot).",
+            }
+
+        # Simulated partial close
+        existing = next((p for p in self.simulated_positions if int(p["ticket"]) == int(ticket)), None)
+        if not existing:
+            return {"success": False, "error": f"Position #{ticket} not found."}
+        curr_vol = float(existing.get("volume") or 0.0)
+        if volume >= curr_vol:
+            return {
+                "success": False,
+                "error": f"Partial volume ({volume}) must be strictly less than open volume ({curr_vol}).",
+            }
+        remaining = round(curr_vol - float(volume), 8)
+        existing["volume"] = remaining
+        close_px = float(existing.get("current_price") or existing.get("open_price") or 0.0)
+        return {
+            "success": True,
+            "ticket": int(ticket),
+            "closed_volume": float(volume),
+            "remaining_volume": remaining,
+            "close_price": close_px,
+            "message": f"Partial closed {volume} lot of #{ticket} (remaining {remaining} lot).",
+        }
 
     def send_limit_order(
         self,

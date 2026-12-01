@@ -5,6 +5,7 @@ using actual historical candles (MFE/MAE, ATR vs SL, EMA trend alignment, post-S
 and updates SQLite trade_history, Markdown cases, and the Active Playbook.
 """
 
+import json
 import os
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -19,9 +20,11 @@ except ImportError:
     MT5_AVAILABLE = False
 
 from config.settings import settings, BASE_DIR
-from src.storage.database import SessionLocal
+from src.storage.database import SessionLocal, init_db
 from src.storage.models import TradeHistoryModel, JournalTradeModel, PortfolioModel
 from src.execution.mt5_journal_sync import classify_trade_outcome, outcome_to_long_label
+from src.execution.order_registry import infer_entry_pattern, load_audit
+from src.analysis.regime_math import compute_regime_from_bars
 
 logger = logging.getLogger("trade_reviewer")
 
@@ -68,6 +71,174 @@ def _get_session_label(dt_utc: datetime) -> str:
     if 16 <= h < 21:
         return "New York Session"
     return "Late NY / Rollover"
+
+
+def get_session_code(dt_utc: datetime) -> str:
+    """Standardized session identifier for trade_history.session grouping."""
+    dt = dt_utc if dt_utc.tzinfo else dt_utc.replace(tzinfo=timezone.utc)
+    h = dt.hour
+    if 0 <= h < 7:
+        return "ASIAN"
+    if 7 <= h < 12:
+        return "LONDON"
+    if 12 <= h < 16:
+        return "LONDON_NY_OVERLAP"
+    if 16 <= h < 21:
+        return "NEW_YORK"
+    return "LATE_NY_ROLLOVER"
+
+
+def normalize_exit_reason(
+    raw_reason: Optional[str],
+    outcome: Optional[str],
+    entry_price: float = 0.0,
+    close_price: float = 0.0,
+    direction: str = "BUY",
+    broker_comment: str = "",
+) -> str:
+    """
+    Standardize exit_reason into one of: TP / SL / BE / MANUAL / EMERGENCY_CANCEL.
+    """
+    raw_up = str(raw_reason or "").upper()
+    cmt_low = str(broker_comment or "").lower()
+    out_up = str(outcome or "").upper()
+
+    if "EMERGENCY" in raw_up or "EMERGENCY" in cmt_low.upper():
+        return "EMERGENCY_CANCEL"
+    if raw_up in ("TP", "TP_HIT") or "[tp" in cmt_low or "tp" in raw_up:
+        return "TP"
+    if raw_up in ("SL", "SL_HIT") or "[sl" in cmt_low:
+        if out_up in ("BREAKEVEN", "BE"):
+            return "BE"
+        # SL hit on profitable side of entry indicates a Break-Even / trailing stop lock
+        if entry_price > 0 and close_price > 0:
+            fav = (close_price - entry_price) if str(direction).upper() == "BUY" else (entry_price - close_price)
+            if fav >= 0.0 and out_up in ("WIN", "BREAKEVEN", "BE"):
+                return "BE"
+        return "SL"
+    if raw_up == "BE":
+        return "BE"
+    if out_up in ("BREAKEVEN", "BE") and raw_up in ("MANUAL_OR_TARGET", ""):
+        return "BE"
+    return "MANUAL"
+
+
+def compute_m1_excursions(
+    symbol: str,
+    direction: str,
+    entry_price: float,
+    close_price: float,
+    sl_price: Optional[float],
+    entry_dt: datetime,
+    close_dt: datetime,
+    *,
+    outcome: Optional[str] = None,
+    exit_reason: Optional[str] = None,
+    m1_during: Optional[Any] = None,
+    m1_post: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Compute MFE/MAE during trade and post-exit MFE (60 min after close) using M1 bars.
+    Strictly does NOT guess 1R when sl_price is missing (returns None for *_r fields,
+    while still returning raw mfe_pts / mae_pts / post_exit_mfe_pts).
+    """
+    entry_utc = entry_dt if entry_dt.tzinfo else entry_dt.replace(tzinfo=timezone.utc)
+    close_utc = close_dt if close_dt.tzinfo else close_dt.replace(tzinfo=timezone.utc)
+    dir_up = str(direction or "BUY").upper()
+
+    if m1_during is None and MT5_AVAILABLE and symbol and entry_price > 0:
+        try:
+            m1_during = mt5.copy_rates_range(
+                symbol,
+                mt5.TIMEFRAME_M1,
+                entry_utc,
+                close_utc + timedelta(minutes=1),
+            )
+        except Exception as exc:
+            logger.debug(f"M1 during-trade fetch failed for {symbol}: {exc}")
+            m1_during = None
+
+    if m1_post is None and MT5_AVAILABLE and symbol and close_price > 0:
+        try:
+            m1_post = mt5.copy_rates_range(
+                symbol,
+                mt5.TIMEFRAME_M1,
+                close_utc,
+                close_utc + timedelta(minutes=60),
+            )
+        except Exception as exc:
+            logger.debug(f"M1 post-exit fetch failed for {symbol}: {exc}")
+            m1_post = None
+
+    mfe_pts: Optional[float] = None
+    mae_pts: Optional[float] = None
+    if m1_during is not None and len(m1_during) > 0 and entry_price > 0:
+        highs = [float(b["high"]) for b in m1_during]
+        lows = [float(b["low"]) for b in m1_during]
+        if dir_up == "BUY":
+            mfe_pts = round(max(0.0, max(highs) - entry_price), 4)
+            mae_pts = round(max(0.0, entry_price - min(lows)), 4)
+        else:
+            mfe_pts = round(max(0.0, entry_price - min(lows)), 4)
+            mae_pts = round(max(0.0, max(highs) - entry_price), 4)
+
+    post_exit_mfe_pts: Optional[float] = None
+    if m1_post is not None and len(m1_post) > 0 and close_price > 0:
+        p_highs = [float(b["high"]) for b in m1_post]
+        p_lows = [float(b["low"]) for b in m1_post]
+        if dir_up == "BUY":
+            post_exit_mfe_pts = round(max(0.0, max(p_highs) - close_price), 4)
+        else:
+            post_exit_mfe_pts = round(max(0.0, close_price - min(p_lows)), 4)
+
+    sl_dist = abs(entry_price - float(sl_price)) if (sl_price is not None and float(sl_price) > 0 and entry_price > 0) else 0.0
+    mfe_r = round(mfe_pts / sl_dist, 3) if (mfe_pts is not None and sl_dist > 0) else None
+    mae_r = round(mae_pts / sl_dist, 3) if (mae_pts is not None and sl_dist > 0) else None
+    post_exit_mfe_r = round(post_exit_mfe_pts / sl_dist, 3) if (post_exit_mfe_pts is not None and sl_dist > 0) else None
+
+    be_triggered: Optional[bool] = None
+    if str(exit_reason or "").upper() == "BE":
+        be_triggered = True
+    elif mfe_r is not None:
+        be_triggered = bool(mfe_r >= 1.0)
+    elif str(outcome or "").upper() in ("BREAKEVEN", "BE"):
+        be_triggered = True
+
+    return {
+        "mfe_pts": mfe_pts,
+        "mae_pts": mae_pts,
+        "post_exit_mfe_pts": post_exit_mfe_pts,
+        "mfe_r": mfe_r,
+        "mae_r": mae_r,
+        "post_exit_mfe_r": post_exit_mfe_r,
+        "be_triggered": be_triggered,
+    }
+
+
+def compute_entry_regime(
+    symbol: str,
+    entry_dt: datetime,
+    *,
+    m15_bars: Optional[Any] = None,
+    h1_bars: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Compute regime metrics at `entry_dt` using strictly closed M15 and H1 bars before `entry_dt`.
+    """
+    entry_utc = entry_dt if entry_dt.tzinfo else entry_dt.replace(tzinfo=timezone.utc)
+    if m15_bars is None and MT5_AVAILABLE and symbol:
+        try:
+            m15_bars = mt5.copy_rates_range(symbol, mt5.TIMEFRAME_M15, entry_utc - timedelta(hours=48), entry_utc)
+        except Exception as exc:
+            logger.debug(f"M15 regime fetch failed for {symbol}: {exc}")
+            m15_bars = []
+    if h1_bars is None and MT5_AVAILABLE and symbol:
+        try:
+            h1_bars = mt5.copy_rates_range(symbol, mt5.TIMEFRAME_H1, entry_utc - timedelta(days=7), entry_utc)
+        except Exception as exc:
+            logger.debug(f"H1 regime fetch failed for {symbol}: {exc}")
+            h1_bars = []
+    return compute_regime_from_bars(m15_bars or [], h1_bars or [], entry_utc)
 
 
 def _format_duration(seconds: float) -> str:
@@ -395,8 +566,10 @@ def sync_and_review_all(days_back: int = 30) -> Dict[str, Any]:
     if not deals:
         return {"status": "SUCCESS", "synced_count": 0, "message": "No deals found"}
 
+    init_db()
     db = SessionLocal()
     synced_deals = []
+    audit_map = load_audit() if settings.enable_trade_telemetry else {}
 
     try:
         default_risk_usd = 10.0
@@ -431,6 +604,14 @@ def sync_and_review_all(days_back: int = 30) -> Dict[str, Any]:
             close_price = float(d.price)
             close_dt = datetime.fromtimestamp(d.time, tz=timezone.utc)
 
+            pos_id = int(getattr(d, "position_id", 0) or 0)
+            audit_rec = audit_map.get(pos_id) or audit_map.get(int(getattr(d, "order", 0) or 0))
+            if audit_rec:
+                if (sl_price is None or sl_price <= 0) and float(audit_rec.get("sl") or 0) > 0:
+                    sl_price = float(audit_rec["sl"])
+                if (tp_price is None or tp_price <= 0) and float(audit_rec.get("tp") or 0) > 0:
+                    tp_price = float(audit_rec["tp"])
+
             raw_profit = float(d.profit) + float(getattr(d, "swap", 0.0)) + float(getattr(d, "commission", 0.0))
             profit_usd = raw_profit / 100.0 if is_cent else raw_profit
             profit_thb = profit_usd * 35.0
@@ -441,11 +622,22 @@ def sync_and_review_all(days_back: int = 30) -> Dict[str, Any]:
             journal_match = jq.first()
             if journal_match and journal_match.r_multiple is not None:
                 r_multiple = float(journal_match.r_multiple)
+            elif sl_price and sl_price > 0 and entry_price > 0 and abs(entry_price - sl_price) > 0:
+                price_diff = (close_price - entry_price) if direction == "BUY" else (entry_price - close_price)
+                r_multiple = round(price_diff / abs(entry_price - sl_price), 2)
             else:
                 r_multiple = round(profit_usd / default_risk_usd, 2) if default_risk_usd > 0 else 0.0
 
             outcome = outcome_to_long_label(classify_trade_outcome(r_multiple))
-            exit_reason = "SL_HIT" if "sl" in str(d.comment).lower() else ("TP_HIT" if "tp" in str(d.comment).lower() else "MANUAL_OR_TARGET")
+            raw_exit_reason = "SL_HIT" if "sl" in str(d.comment).lower() else ("TP_HIT" if "tp" in str(d.comment).lower() else "MANUAL_OR_TARGET")
+            exit_reason = normalize_exit_reason(
+                raw_exit_reason,
+                outcome,
+                entry_price=entry_price,
+                close_price=close_price,
+                direction=direction,
+                broker_comment=str(d.comment or ""),
+            )
 
             date_str = close_dt.strftime("%Y%m%d")
             clean_sym = d.symbol.replace("m", "").replace(".", "")
@@ -470,6 +662,66 @@ def sync_and_review_all(days_back: int = 30) -> Dict[str, Any]:
                 broker_comment=str(d.comment or ""),
             )
 
+            telemetry_kwargs: Dict[str, Any] = {}
+            payload_meta: Dict[str, Any] = {"legacy_exit_reason": raw_exit_reason}
+            if settings.enable_trade_telemetry:
+                excursions = compute_m1_excursions(
+                    symbol=d.symbol,
+                    direction=direction,
+                    entry_price=entry_price,
+                    close_price=close_price,
+                    sl_price=sl_price,
+                    entry_dt=entry_dt,
+                    close_dt=close_dt,
+                    outcome=outcome,
+                    exit_reason=exit_reason,
+                )
+                audit_regime = audit_rec.get("regime") if (audit_rec and isinstance(audit_rec.get("regime"), dict)) else None
+                if audit_regime and audit_regime.get("regime_label"):
+                    regime = {
+                        "regime_adx_m15": audit_regime.get("adx_m15"),
+                        "regime_adx_h1": audit_regime.get("adx_h1"),
+                        "regime_chop_m15": audit_regime.get("chop_m15"),
+                        "regime_label": audit_regime.get("regime_label"),
+                    }
+                else:
+                    regime = compute_entry_regime(symbol=d.symbol, entry_dt=entry_dt)
+                sl_usd_val = round(abs(entry_price - sl_price), 4) if (sl_price and sl_price > 0 and entry_price > 0) else None
+                tp_usd_val = round(abs(tp_price - entry_price), 4) if (tp_price and tp_price > 0 and entry_price > 0) else None
+                planned_rr_val = round(tp_usd_val / sl_usd_val, 3) if (sl_usd_val and sl_usd_val > 0 and tp_usd_val is not None) else None
+                payload_meta.update({
+                    "mfe_pts": excursions["mfe_pts"],
+                    "mae_pts": excursions["mae_pts"],
+                    "post_exit_mfe_pts": excursions["post_exit_mfe_pts"],
+                })
+                telemetry_kwargs = {
+                    "open_time": entry_dt,
+                    "strategy_version": (audit_rec.get("version") if audit_rec else None) or settings.strategy_version,
+                    "entry_tier": audit_rec.get("entry_tier") if audit_rec else None,
+                    "entry_pattern": (
+                        audit_rec.get("entry_pattern")
+                        if audit_rec and audit_rec.get("entry_pattern")
+                        else (infer_entry_pattern(audit_rec.get("kind", ""), audit_rec.get("reason", "")) if audit_rec else None)
+                    ),
+                    "session": get_session_code(entry_dt),
+                    "regime_adx_m15": regime["regime_adx_m15"],
+                    "regime_adx_h1": regime["regime_adx_h1"],
+                    "regime_chop_m15": regime["regime_chop_m15"],
+                    "regime_label": regime["regime_label"],
+                    "sl_usd": sl_usd_val,
+                    "tp_usd": tp_usd_val,
+                    "planned_rr": planned_rr_val,
+                    "lot": float(d.volume),
+                    "risk_pct": audit_rec.get("risk_pct") if audit_rec else None,
+                    "risk_usd": audit_rec.get("risk_usd") if audit_rec else None,
+                    "r_multiple": r_multiple,
+                    "mfe_r": excursions["mfe_r"],
+                    "mae_r": excursions["mae_r"],
+                    "be_triggered": excursions["be_triggered"],
+                    "post_exit_mfe_r": excursions["post_exit_mfe_r"],
+                    "ai_entry_reason": audit_rec.get("reason") if audit_rec else None,
+                }
+
             new_record = TradeHistoryModel(
                 ticket=d.ticket,
                 order_id=d.order,
@@ -489,6 +741,8 @@ def sync_and_review_all(days_back: int = 30) -> Dict[str, Any]:
                 lesson_learned=analysis["lesson_learned"],
                 case_file=case_file_name,
                 close_time=close_dt,
+                payload_json=json.dumps(payload_meta, ensure_ascii=False),
+                **telemetry_kwargs,
             )
             db.add(new_record)
             synced_deals.append({
@@ -536,6 +790,11 @@ def sync_and_review_all(days_back: int = 30) -> Dict[str, Any]:
             )
 
         db.commit()
+        if settings.enable_trade_telemetry:
+            try:
+                update_pending_post_exit_metrics(db=db)
+            except Exception as post_exc:
+                logger.debug(f"Deferred post_exit_mfe_r update skipped: {post_exc}")
     except Exception as e:
         db.rollback()
         logger.error(f"Error syncing closed deals: {e}")
@@ -548,6 +807,78 @@ def sync_and_review_all(days_back: int = 30) -> Dict[str, Any]:
         "synced_count": len(synced_deals),
         "deals": synced_deals,
     }
+
+
+def update_pending_post_exit_metrics(
+    db=None,
+    rates_provider=None,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Phase 4.4 — Fill `post_exit_mfe_r` (60 min after close) for closed trades whose
+    60-minute post-exit window has now elapsed and still have `post_exit_mfe_r IS NULL`.
+    """
+    own_db = db is None
+    if own_db:
+        init_db()
+        db = SessionLocal()
+
+    ref_now = now_utc or datetime.now(timezone.utc)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=timezone.utc)
+    cutoff = ref_now - timedelta(minutes=60)
+
+    updated = 0
+    skipped_too_recent = 0
+    try:
+        pending = (
+            db.query(TradeHistoryModel)
+            .filter(
+                TradeHistoryModel.post_exit_mfe_r.is_(None),
+                TradeHistoryModel.sl_price.isnot(None),
+                TradeHistoryModel.sl_price > 0,
+            )
+            .all()
+        )
+        for rec in pending:
+            if not rec.close_time:
+                continue
+            close_dt = rec.close_time if rec.close_time.tzinfo else rec.close_time.replace(tzinfo=timezone.utc)
+            if close_dt > cutoff:
+                skipped_too_recent += 1
+                continue
+            if rates_provider is not None:
+                m1_post = rates_provider(rec.symbol, close_dt, close_dt + timedelta(minutes=60))
+            elif MT5_AVAILABLE and mt5.initialize():
+                m1_post = mt5.copy_rates_range(rec.symbol, mt5.TIMEFRAME_M1, close_dt, close_dt + timedelta(minutes=60))
+            else:
+                m1_post = None
+
+            if m1_post is None or len(m1_post) == 0:
+                continue
+
+            exc = compute_m1_excursions(
+                symbol=rec.symbol,
+                direction=rec.direction,
+                entry_price=float(rec.entry_price or 0.0),
+                close_price=float(rec.close_price or 0.0),
+                sl_price=rec.sl_price,
+                entry_dt=rec.open_time or close_dt,
+                close_dt=close_dt,
+                outcome=rec.outcome,
+                exit_reason=rec.exit_reason,
+                m1_during=[],
+                m1_post=m1_post,
+            )
+            if exc["post_exit_mfe_r"] is not None:
+                rec.post_exit_mfe_r = exc["post_exit_mfe_r"]
+                updated += 1
+        if updated > 0:
+            db.commit()
+    finally:
+        if own_db:
+            db.close()
+    return {"updated": updated, "skipped_too_recent": skipped_too_recent}
 
 
 def reanalyze_generic_losses(days_back: int = 30) -> Dict[str, Any]:
@@ -649,6 +980,11 @@ def reanalyze_generic_losses(days_back: int = 30) -> Dict[str, Any]:
             updated.append({"ticket": rec.ticket, "root_cause": rec.root_cause})
 
         db.commit()
+        if settings.enable_trade_telemetry:
+            try:
+                update_pending_post_exit_metrics(db=db)
+            except Exception as post_exc:
+                logger.debug(f"Deferred post_exit_mfe_r update skipped: {post_exc}")
     except Exception as e:
         db.rollback()
         return {"status": "ERROR", "message": str(e)}

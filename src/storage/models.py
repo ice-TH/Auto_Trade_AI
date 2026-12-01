@@ -70,7 +70,30 @@ class TradeHistoryModel(Base):
     root_cause = Column(Text, nullable=True)
     lesson_learned = Column(Text, nullable=True)
     case_file = Column(String(128), nullable=True)
+    open_time = Column(DateTime, nullable=True, index=True)
     close_time = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc), index=True)
+
+    # Phase 1 Telemetry & Versioning columns (all nullable for backward compatibility)
+    strategy_version = Column(String(32), nullable=True, index=True)
+    entry_tier = Column(String(64), nullable=True, index=True)
+    entry_pattern = Column(String(32), nullable=True, index=True)  # zone_limit / micro_limit / m5_sub / market
+    session = Column(String(32), nullable=True, index=True)
+    regime_adx_m15 = Column(Float, nullable=True)
+    regime_adx_h1 = Column(Float, nullable=True)
+    regime_chop_m15 = Column(Float, nullable=True)
+    regime_label = Column(String(24), nullable=True, index=True)  # TREND / RANGE_CHOP / TRANSITION
+    sl_usd = Column(Float, nullable=True)
+    tp_usd = Column(Float, nullable=True)
+    planned_rr = Column(Float, nullable=True)
+    lot = Column(Float, nullable=True)
+    risk_pct = Column(Float, nullable=True)
+    risk_usd = Column(Float, nullable=True)
+    r_multiple = Column(Float, nullable=True)
+    mfe_r = Column(Float, nullable=True)
+    mae_r = Column(Float, nullable=True)
+    be_triggered = Column(Boolean, nullable=True)
+    post_exit_mfe_r = Column(Float, nullable=True)
+    ai_entry_reason = Column(Text, nullable=True)
 
     payload_json = Column(Text, nullable=True)
 
@@ -108,4 +131,18 @@ class JournalTradeModel(Base):
     comment = Column(Text, nullable=True)
     mt5_ticket = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class OpenPositionTelemetryModel(Base):
+    """Lightweight live MFE/MAE tracker for currently open positions (Phase 4)."""
+    __tablename__ = "open_position_telemetry"
+
+    ticket = Column(Integer, primary_key=True)
+    symbol = Column(String(16), nullable=False, index=True)
+    direction = Column(String(8), nullable=False)
+    entry_price = Column(Float, nullable=False)
+    initial_sl = Column(Float, nullable=True)
+    mfe_r = Column(Float, nullable=False, default=0.0)
+    mae_r = Column(Float, nullable=False, default=0.0)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 

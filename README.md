@@ -13,7 +13,7 @@
 | **Real-Time Polling** | แท็บ *MT5 Orders & Positions* อัปเดตราคา, Floating P/L, Balance และ Margin สดทุก 3 วินาทีอัตโนมัติ | ✅ พร้อมใช้งาน |
 | **กลยุทธ์ทองคำ XAU/USD (Gold Strategy)** | • **Multi-TF Base Structure:** ตรวจจับ Base สะสมจริง (DBR, RBR, RBD, DBD) บน M15 และ H1 (*ห้ามใช้ Order Block/OB เด็ดขาด*)<br>• **Multi-Swing ZigZag Fibonacci (PineScript V3):** ตรวจจับ Swing ด้วย ZigZag Pivot (`pivot_legs=8`, `min_deviation_pct=0.8%`) แยก Major และ Minor Swing พร้อมวิเคราะห์ Golden Zone 0.618 - 0.650 (OTE) - 0.786 และจุด Double Confluence<br>• **Dynamic Downside Headroom Guard:** ป้องกันการ Sell ใส่แนวรับหรือ Low of Day หากระยะห่าง < 1.5x ATR (`REJECTED_NEAR_SUPPORT_HEADROOM`)<br>• **Decoupled Limit / Pullback Entry:** หากราคาเด้งห่างฐานเกิน $0.4\times\text{ATR}$ หรืออยู่ในช่วงตลาดเอเชีย สลับเป็น Buy/Sell Limit ดักย่อที่ Fibo 65% OTE ทันที ไม่ไล่ราคาที่ยอดเด้ง<br>• **Automatic Breakeven Engine:** ตรวจสอบตำแหน่งเปิดสดทุก 3 วินาที เลื่อน SL มาล็อกหน้าทุน (`Entry + Spread + 0.10`) ทันทีเมื่อกำไรลอยตัว $\ge +1.0\times R$ การันตี Free Trade<br>• **Tight Base Boundaries:** บีบกรอบ Base กว้างสูงสุดไม่เกิน $1.5\times \text{ATR}$ (`clamp_zone_size`) ไม่ตีกล่องบวม<br>• **Zone Fusion:** รวมโซน M15 และ H1 ที่ทับซ้อนเป็น High Confluence Zone เดียว (`combine_overlapping_zones`)<br>• **Broken Zone Lifespan:** ตัดจบโซนทันทีที่ถูกทำลาย ไม่ลากยืดข้ามมาผ่ากราฟปัจจุบัน<br>• **Rejection Wick Filter:** ต้องมีไส้เทียนปฏิเสธราคา $\ge 25\%$ หรือแท่งกลับตัวชัดเจน ไม่เข้าสวนมีดตก (`REJECTED_FALLING_KNIFE` / `REJECTED_ROCKET_SURGE`)<br>• **Session Overlap:** ดักจังหวะทองช่วง **London × New York Overlap (20:00 - 23:00 น. BKK)**<br>• **Hard SL Cap:** จำกัดระยะ SL ไม่เกิน $6.00 USD พร้อม Moat Buffer และห้ามถือข้ามวัน (No Overnight) | ✅ ผ่านเกณฑ์ทดสอบ 100% |
 | **โครงข่ายความจำ 3 ชั้น (3-Tier AI Memory)** | • SQLite `trade_history` (Tier 1)<br>• แฟ้มกรณีศึกษาถอดบทเรียน `memory/cases/` (Tier 2)<br>• **Modular Playbook System:** แยกคู่มือเฉพาะสินทรัพย์ใน `memory/playbooks/` (`xauusd_gold.md`, `us_equities.md`) บันทึกกฎ [XAU-RULE-10], [XAU-RULE-16], [XAU-RULE-18], [XAU-RULE-19], [XAU-RULE-20], และ [XAU-RULE-21] สถาปัตยกรรม Breakeven & Anti-Chasing แล้วคอมไพล์รวมศูนย์สู่ `memory/playbook.md` (Tier 3) | ✅ อัปเกรดแบบโมดูลาร์ |
-| **ระบบความปลอดภัยเข้มงวด** | • ล็อกการส่งคำสั่ง BTC / XAU ไว้เฉพาะพอร์ต Demo `#434552387` และ พอร์ต Real Cent `#160219615` (คู่เงิน `XAUUSDc` เท่านั้น ล็อก Volume คงที่ 0.06 Lot)<br>• **Single-Position Rule:** 1 สินทรัพย์ต่อ 1 ออเดอร์ ห้ามเปิดไม้ซ้อน และห้าม Hedging (Buy ชน Sell) เด็ดขาด<br>• **Live Spread Guard:** ระงับคำสั่งทันทีหากสเปรดทองคำ $> 0.50 \text{ USD}$ (50 จุด)<br>• บังคับใส่ Hard Stop Loss ทุกไม้ และ R:R ต้อง $\ge 1.50$ เสมอ | ✅ รัดกุม 100% |
+| **ระบบความปลอดภัยเข้มงวด** | • ล็อกการส่งคำสั่ง BTC / XAU ไว้เฉพาะพอร์ต Demo `#434552387` และ พอร์ต Real Cent `#160219615` (`XAUUSDc` เท่านั้น)<br>• **Risk-Based Lot Sizing Hard Gate (Mode 2):** คำนวณ Lot อัตโนมัติจาก `% ความเสี่ยง` เทียบกับระยะ SL จริงและ `symbol_info` จาก MT5 (`XAU_TARGET_RISK_PCT=2.81%`, เพดาน Cent `0.24` Lot, Demo คงเพดาน `0.01` Lot)<br>• **Single-Position Rule:** 1 สินทรัพย์ต่อ 1 ออเดอร์ ห้ามเปิดไม้ซ้อน และห้าม Hedging (Buy ชน Sell) เด็ดขาด<br>• **Live Spread Guard:** ระงับคำสั่งทันทีหากสเปรดทองคำ $> 0.40 \text{ USD}$ (Mode 2)<br>• บังคับใส่ Hard Stop Loss (`$2.00–$8.00`) ทุกไม้ และ `R:R >= 1.50` เสมอ | ✅ รัดกุม 100% |
 | **การคำนวณ TP/SL เชิงรุก** | • **Front-Running TP:** ร่นระยะ TP ลงมาดักหน้าขอบแนวต้านเพื่อชิงทำกำไรก่อนคนอื่น<br>• **Moat-Buffered SL:** คำนวณ SL หลบใต้แนวรับด้วยระยะ `ATR Buffer + Live Broker Spread` ป้องกันโดนกวาด Stop Hunt | ✅ คำนวณสด |
 | **Pro Trading Journal (Gallery)** | ภาพ Snapshot กราฟความละเอียดสูง มีแกนเวลา (BKK Time), สเกลราคาและตาราง Grid, ปริมาณการซื้อขาย (Volume), เส้น **MA(50) & MA(200)**, และโซนแนวรับ-แนวต้าน | ✅ ปรับปรุงใหม่ |
 
@@ -113,6 +113,16 @@ python -m src.analysis.trade_reviewer
 
 # 6. คอมไพล์โมดูลคู่มือจาก memory/playbooks/ เป็น memory/playbook.md
 python -m src.analysis.playbook_compiler
+
+# 7. สคริปต์วิเคราะห์และส่งออกข้อมูล Mode 2 (เฟส 1-4)
+python scripts/backfill_trade_metrics.py --dry-run
+python scripts/export_journal.py
+python scripts/report_by_group.py --symbol XAU
+python scripts/analyze_exits.py --symbol XAU
+
+# 8. เครื่องมือจัดการไม้หลัง +1R ผ่าน Hard Gate (AI เรียกใช้เองพร้อมระบุ --reason)
+python -m src.execution.ai_trader_bridge close-partial --ticket <TICKET> --fraction 0.5 --reason "<เหตุผล>"
+python -m src.execution.ai_trader_bridge trail-sl --ticket <TICKET> --sl <NEW_SL> --reason "<เหตุผล>"
 ```
 
 ---
@@ -144,9 +154,24 @@ python run.py
 
 ---
 
+## กติกาการกำหนดและ Bump `STRATEGY_VERSION`
+
+ระบบใช้ค่าคงที่ `STRATEGY_VERSION` ใน [config/settings.py](config/settings.py) รูปแบบ **`vYYYYMMDD-n`** (เช่น `v20261201-1`, `v20261201-2`) เป็น Single Source of Truth สำหรับแท็กทุกออเดอร์ใน MT5 comment, `data_store/order_audit.jsonl` และตาราง `trade_history` เพื่อวัดผลเปรียบเทียบแต่ละเวอร์ชันได้อย่างแม่นยำ
+
+- **ต้อง Bump เวอร์ชันทุกครั้ง** เมื่อมีการเปลี่ยนแปลงที่ส่งผลต่อการตัดสินใจเทรดหรือโครงสร้างความเสี่ยง:
+  1. เปลี่ยนตรรกะการเข้า/ออกไม้, เกณฑ์ Zone/Fibo/Market Structure หรือ Entry Pattern
+  2. เปลี่ยนระยะ SL/TP, R:R ขั้นต่ำ, สูตรคำนวณ Lot / `% Risk`, หรือ Hard Gate
+  3. เปลี่ยนเกณฑ์ Regime Filter / Enforcement, Auto Break-Even, Partial Close หรือ Trailing SL
+  4. ปรับปรุง AI Trader System Prompt / Workflow ที่มีผลต่อการเลือกจุดเข้าหรือการบริหารไม้
+- **ไม่ต้อง Bump เวอร์ชัน** เมื่อเป็นการแก้ไขที่ไม่เปลี่ยนพฤติกรรมการเทรด:
+  - แก้ UI/Web Dashboard, เพิ่ม/แก้ Script รายงาน (`export_journal.py`, `report_by_group.py`), เพิ่ม Logging/Telemetry, แก้ Bug ที่ไม่เปลี่ยนกลยุทธ์, หรือเพิ่ม Unit Tests
+- **วิธีตั้งชื่อ**: ใช้วันที่ปรับแก้เป็น `vYYYYMMDD-1` และเพิ่มเลขท้าย (`-2`, `-3`, ...) หากมีการปรับกลยุทธ์ซ้ำในวันเดียวกัน
+
+---
+
 ## การทดสอบระบบ (Automated Tests)
 รันชุดทดสอบด้วย `pytest`:
 ```bash
 pytest
 ```
-ครอบคลุมการทดสอบครบถ้วน (Indicators, Fractal S/R, Headroom Guard, Backtest 70/30, MT5 Client Bridge, Single Position Guard, Gold Strategy Multi-TF D&S, Playbook Compiler, และ Capture Service) **ผ่าน 100% (50/50 passed)**
+ครอบคลุมการทดสอบครบถ้วน (Indicators, Fractal S/R, Headroom Guard, Backtest 70/30, MT5 Client Bridge, Single Position Guard, Gold Strategy Multi-TF D&S, Risk-Based Lot Sizing, Quantitative Regime Filter, Post-+1R Telemetry/Tools, Playbook Compiler, และ Capture Service) **ผ่าน 100% (153 passed)**

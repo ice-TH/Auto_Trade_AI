@@ -55,14 +55,31 @@ def _peaceful_bridge_guards():
     )
 
 
-def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position():
+def _make_mock_cent_client(balance_usc: float = 3420.0) -> MT5Client:
     cli = MT5Client()
     cli.is_connected = False
-    cli.account_info = {"login": 160219615, "currency": "USC"}
+    cli.account_info = {"login": 160219615, "currency": "USC", "balance": balance_usc, "is_demo": False}
+    cli.simulated_symbol_info["XAUUSDc"] = {
+        "trade_tick_value": 0.1,
+        "trade_tick_size": 0.001,
+        "trade_contract_size": 1.0,
+        "volume_min": 0.01,
+        "volume_max": 200.0,
+        "volume_step": 0.01,
+        "balance": balance_usc,
+        "currency": "USC",
+        "is_cent": True,
+        "is_demo": False,
+    }
+    return cli
+
+
+def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position():
+    cli = _make_mock_cent_client(3420.0)
 
     p_news, p_roll = _peaceful_bridge_guards()
     with p_news, p_roll:
-        # 1. Valid order on Cent #160219615 locks symbol=XAUUSDc and volume=0.12
+        # 1. Valid order on Cent #160219615 locks symbol=XAUUSDc and risk-based volume=0.16 (at $6 SL, 2.81% of 3420 USC)
         ok = validate_ai_gold_order(
             order_kind="LIMIT",
             direction="BUY",
@@ -75,7 +92,7 @@ def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position()
         )
         assert ok["valid"] is True
         assert ok["symbol"] == "XAUUSDc"
-        assert ok["locked_volume"] == 0.12
+        assert ok["locked_volume"] == 0.16
         assert ok["rr_ratio"] == 2.0
 
         # 2. Rejects SL > $8.00
@@ -115,9 +132,7 @@ def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position()
 
 
 def test_ai_place_limit_replaces_old_limit_and_modify_sltp_guards():
-    cli = MT5Client()
-    cli.is_connected = False
-    cli.account_info = {"login": 160219615, "currency": "USC"}
+    cli = _make_mock_cent_client(3420.0)
     _AI_LIMIT_RENEWALS.clear()
 
     p_news, p_roll = _peaceful_bridge_guards()
@@ -343,9 +358,7 @@ def test_wait_for_trigger_proximity_wakeup_sniper_wait_and_knife_guard():
 
 
 def test_limit_approaching_prefill_wakeup_guard_ticket_and_candidates():
-    cli = MT5Client()
-    cli.is_connected = False
-    cli.account_info = {"login": 160219615, "currency": "USC"}
+    cli = _make_mock_cent_client(3420.0)
 
     # Wide $13.07 Demand zone ($3531.33 - $3544.40) with high ATR ($10.59) like real market case
     wide_zone_setup = {
@@ -466,9 +479,7 @@ def test_limit_approaching_prefill_wakeup_guard_ticket_and_candidates():
 def test_wide_zone_micro_limit_approach_momentum_and_direct_m5_knife_guard():
     from src.execution.ai_trader_bridge import protect_ai_pending_limits
 
-    cli = MT5Client()
-    cli.is_connected = False
-    cli.account_info = {"login": 160219615, "currency": "USC"}
+    cli = _make_mock_cent_client(3420.0)
 
     # Real scenario: Wide $30.33 H1 Demand zone ($3502.97 - $3533.30), price stabilized at $3524.00 after $3515.84 M5 low
     t0 = datetime(2026, 11, 25, 6, 0, tzinfo=timezone.utc)

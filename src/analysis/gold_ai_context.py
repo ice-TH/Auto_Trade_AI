@@ -28,6 +28,7 @@ from src.analysis.gold_strategy import (
     detect_demand_supply_zones,
     scan_gold_setup,
 )
+from src.analysis.regime import evaluate_gold_regime
 from src.risk.news_guard import (
     TZ_BANGKOK,
     to_bangkok,
@@ -1158,18 +1159,36 @@ def build_gold_ai_context(
     spread_ok, spread_msg = is_spread_acceptable(spread, max_allowed_spread=0.40)
     vol_spike, vol_msg = is_volatility_spike(live_bar_range, curr_atr, spike_multiplier=1.8)
 
-    # Portfolio & Open Gold Positions (with live R-multiple)
+    # Portfolio & Open Gold Positions (with live R-multiple, mfe_r, mae_r)
     open_positions = [
         p for p in (cli.get_open_positions() or [])
         if any(k in str(p.get("symbol", "")).upper() for k in ("XAU", "GOLD"))
     ]
+    excursion_map: Dict[int, Dict[str, Any]] = {}
+    if open_positions and settings.enable_open_position_mfe_tracking:
+        try:
+            from src.analysis.gold_position_manager import update_open_position_excursions
+            excursion_map = update_open_position_excursions(open_positions)
+        except Exception as exc:
+            logger.debug(f"Could not enrich open positions with MFE/MAE: {exc}")
+
     for p in open_positions:
         op = float(p.get("open_price") or 0.0)
         sl = float(p.get("sl") or 0.0)
         cp = float(p.get("current_price") or curr_price)
-        init_risk = abs(op - sl) if sl > 0 else 0.0
-        gain = (cp - op) if str(p.get("direction", "")).upper() == "BUY" else (op - cp)
-        p["floating_r_multiple"] = round(gain / init_risk, 2) if init_risk > 0.10 else None
+        tkt = int(p.get("ticket") or 0)
+        exc = excursion_map.get(tkt)
+        if exc and exc.get("floating_r_multiple") is not None:
+            p["floating_r_multiple"] = exc["floating_r_multiple"]
+            p["mfe_r"] = exc["mfe_r"]
+            p["mae_r"] = exc["mae_r"]
+        else:
+            init_risk = abs(op - sl) if sl > 0 else 0.0
+            gain = (cp - op) if str(p.get("direction", "")).upper() == "BUY" else (op - cp)
+            fl_r = round(gain / init_risk, 2) if init_risk > 0.10 else None
+            p["floating_r_multiple"] = fl_r
+            p["mfe_r"] = max(0.0, fl_r) if fl_r is not None else None
+            p["mae_r"] = max(0.0, -fl_r) if fl_r is not None else None
 
     pending_orders = [
         o for o in (cli.get_pending_orders() or [])
@@ -1192,10 +1211,17 @@ def build_gold_ai_context(
     login = cli.account_info.get("login") if cli.account_info else setup.get("target_account", settings.mt5_demo_login)
     locked_lot = settings.xau_cent_lot if (settings.mt5_cent_login > 0 and login == settings.mt5_cent_login) else settings.xau_demo_lot
 
+    regime_block = (
+        evaluate_gold_regime(bars_15m, bars_h1)
+        if settings.enable_regime_filter
+        else {"enabled": False, "enforcement": settings.regime_enforcement}
+    )
+
     return {
         "mode": "AI_TRADER_RAW_CONTEXT",
         "bkk_time": datetime.now(TZ_BANGKOK).strftime("%Y-%m-%d %H:%M:%S"),
         "symbol": symbol,
+        "regime": regime_block,
         "market_snapshot": {
             "current_price": curr_price,
             "spread_usd": spread,

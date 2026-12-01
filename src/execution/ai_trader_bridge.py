@@ -4,7 +4,9 @@ Designed for 0% modification to Mode 1 (`agent_bridge.py` / `gold-loop`).
 """
 
 import argparse
+from decimal import Decimal, ROUND_DOWN
 import json
+import logging
 import sys
 import time
 from datetime import datetime, timezone
@@ -19,9 +21,10 @@ from config.settings import settings
 from src.data.base import TimeFrame
 from src.data.mt5_adapter import MT5DataAdapter
 from src.execution.mt5_client import MT5Client, mt5_client
-from src.execution.order_registry import STRATEGY_VERSION, record_order
+from src.execution.order_registry import STRATEGY_VERSION, infer_entry_pattern, record_order
 from src.analysis.gold_strategy import MIN_GOLD_SL_USD, MAX_GOLD_SL_USD, MIN_GOLD_RR_RATIO, scan_gold_setup
 from src.analysis.gold_position_manager import manage_gold_positions
+from src.analysis.regime import evaluate_gold_regime
 from src.analysis.gold_ai_context import (
     build_gold_ai_context,
     extract_fresh_m5_zones,
@@ -39,7 +42,47 @@ MAX_ALLOWED_SPREAD_USD = settings.xau_max_spread_usd
 MAX_AI_LIMIT_RENEWALS = 5
 MAX_LIMIT_DRIFT_ATR = 2.0
 
+logger = logging.getLogger("ai_trader_bridge")
 _AI_LIMIT_RENEWALS: Dict[int, int] = {}
+
+
+def _capture_entry_regime(
+    symbol: str,
+    cli: MT5Client,
+    regime_override: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Capture closed-bar quantitative regime snapshot at order placement time (Phase 3).
+    Never raises and never blocks trading if offline/unavailable.
+    """
+    if not settings.enable_regime_filter:
+        return None
+    if regime_override is not None:
+        return regime_override
+    if not cli.is_connected:
+        return None
+    try:
+        adp = MT5DataAdapter()
+        bars_15m = adp.get_bars(symbol, TimeFrame.M15, limit=140)
+        bars_h1 = adp.get_bars(symbol, TimeFrame.H1, limit=60)
+        return evaluate_gold_regime(bars_15m, bars_h1)
+    except Exception as exc:
+        logger.debug(f"Regime capture skipped for {symbol}: {exc}")
+        return None
+
+
+def _log_regime_advisory(order_kind: str, direction: str, symbol: str, regime: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not regime:
+        return None
+    if str(regime.get("regime_label") or "").upper() == "RANGE_CHOP":
+        msg = (
+            f"[REGIME_ADVISORY] Entering {order_kind} {direction} {symbol} during RANGE_CHOP "
+            f"(ADX_M15={regime.get('adx_m15')}, CHOP_M15={regime.get('chop_m15')}, "
+            f"enforcement={settings.regime_enforcement})"
+        )
+        logger.warning(msg)
+        return msg
+    return None
 
 
 def _open_gold_positions(cli: MT5Client) -> List[Dict[str, Any]]:
@@ -71,6 +114,102 @@ def _resolve_gold_account_and_symbol(cli: MT5Client, adapter: Optional[MT5DataAd
     }
 
 
+def _floor_to_step(raw_lot: float, volume_step: float) -> float:
+    """Strictly floor `raw_lot` down to a multiple of `volume_step` using exact Decimal arithmetic."""
+    if raw_lot <= 0.0 or volume_step <= 0.0:
+        return 0.0
+    d_raw = Decimal(str(raw_lot))
+    d_step = Decimal(str(volume_step))
+    steps = (d_raw / d_step).to_integral_value(rounding=ROUND_DOWN)
+    return float((steps * d_step).normalize())
+
+
+def calculate_risk_based_lot(
+    *,
+    balance: float,
+    risk_pct: float,
+    sl_distance_usd: float,
+    trade_tick_value: float,
+    trade_tick_size: float,
+    volume_min: float,
+    volume_max: float,
+    volume_step: float,
+    max_lot_cap: float,
+    is_cent: bool = False,
+) -> Dict[str, Any]:
+    """
+    Compute position lot strictly from % risk of account balance:
+        lot = floor_to_step((balance * risk_pct / 100) / (sl_distance_usd * value_per_usd_per_lot))
+    Rejects if balance is too low (floored_lot < volume_min); NEVER rounds up.
+    """
+    if balance <= 0.0:
+        return {
+            "valid": False,
+            "code": "REJECTED_INVALID_BALANCE",
+            "reason": f"Account balance ({balance}) must be > 0 to compute risk-based lot.",
+        }
+    if risk_pct <= 0.0 or sl_distance_usd <= 0.0:
+        return {
+            "valid": False,
+            "code": "REJECTED_INVALID_RISK_PARAMS",
+            "reason": f"Invalid risk_pct ({risk_pct}) or sl_distance_usd ({sl_distance_usd}).",
+        }
+    if trade_tick_value <= 0.0 or trade_tick_size <= 0.0 or volume_min <= 0.0 or volume_step <= 0.0:
+        return {
+            "valid": False,
+            "code": "REJECTED_SYMBOL_INFO_UNAVAILABLE",
+            "reason": "Broker symbol sizing info (tick_value/tick_size/volume_step) is invalid or unavailable.",
+        }
+
+    value_per_usd_per_lot = trade_tick_value / trade_tick_size
+    risk_budget_acct = balance * (risk_pct / 100.0)
+    raw_lot = risk_budget_acct / (sl_distance_usd * value_per_usd_per_lot)
+    floored_lot = _floor_to_step(raw_lot, volume_step)
+
+    if floored_lot < volume_min:
+        min_risk_acct = volume_min * sl_distance_usd * value_per_usd_per_lot
+        min_req_balance = min_risk_acct / (risk_pct / 100.0)
+        unit = "USC" if is_cent else "USD"
+        return {
+            "valid": False,
+            "code": "REJECTED_BALANCE_TOO_LOW",
+            "reason": (
+                f"Balance ต่ำเกินไปสำหรับ SL ${sl_distance_usd:.2f}: "
+                f"คำนวณได้ {raw_lot:.4f} lot (ปัดลง {floored_lot:.2f}) < volume_min {volume_min:.2f} "
+                f"(ต้องใช้ balance >= {min_req_balance:.2f} {unit} ที่ risk {risk_pct:.2f}%) — ปฏิเสธออเดอร์ ห้ามปัดขึ้น"
+            ),
+            "raw_lot": round(raw_lot, 6),
+            "volume_min": volume_min,
+            "min_required_balance": round(min_req_balance, 2),
+        }
+
+    effective_cap = min(volume_max, max_lot_cap) if max_lot_cap > 0 else volume_max
+    final_lot = _floor_to_step(min(floored_lot, effective_cap), volume_step)
+    if final_lot < volume_min:
+        return {
+            "valid": False,
+            "code": "REJECTED_CAP_BELOW_MIN_LOT",
+            "reason": f"Configured max_lot cap ({effective_cap}) is below broker volume_min ({volume_min}).",
+        }
+
+    actual_risk_acct = final_lot * sl_distance_usd * value_per_usd_per_lot
+    risk_usd = actual_risk_acct / 100.0 if is_cent else actual_risk_acct
+    actual_risk_pct = (actual_risk_acct / balance) * 100.0
+
+    return {
+        "valid": True,
+        "lot": final_lot,
+        "raw_lot": round(raw_lot, 6),
+        "target_risk_pct": round(risk_pct, 4),
+        "risk_pct": round(actual_risk_pct, 4),
+        "risk_usd": round(risk_usd, 4),
+        "risk_acct": round(actual_risk_acct, 4),
+        "value_per_usd_per_lot": round(value_per_usd_per_lot, 4),
+        "max_lot_cap": effective_cap,
+        "capped": bool(floored_lot > effective_cap),
+    }
+
+
 def validate_ai_gold_order(
     order_kind: str,  # "MARKET" or "LIMIT"
     direction: str,
@@ -84,10 +223,11 @@ def validate_ai_gold_order(
 ) -> Dict[str, Any]:
     """
     Hard Risk Gate enforced strictly in code before ANY AI Trader order reaches MT5:
-    1. Locks Lot Size (0.12 on Cent #160219615, 0.01 on Demo) & Symbol Whitelist
-    2. Enforces Single-Position Guard (max 1 open Gold position)
-    3. Blocks News Blackout, Rollover Blackout, and Spread > $0.40
-    4. Enforces Hard SL > 0, directional geometry, SL Distance <= $8.00, and R:R >= 1.50
+    1. Enforces Single-Position Guard (max 1 open Gold position)
+    2. Blocks News Blackout, Rollover Blackout, and Spread > $0.40
+    3. Enforces Hard SL > 0, directional geometry, SL Distance $2–$8, and R:R >= 1.50
+    4. Computes and locks Lot Size from % risk (or legacy fixed lot if feature flag disabled);
+       AI can NEVER override lot size.
     """
     cli = client or mt5_client
     acc_spec = _resolve_gold_account_and_symbol(cli, adapter=adapter)
@@ -150,7 +290,7 @@ def validate_ai_gold_order(
                 "reason": f"SELL_LIMIT price (${entry_price:.2f}) must be strictly above current price (${current_price:.2f}).",
             }
 
-    # 4. Hard SL Cap (<= $8.00) & Minimum R:R (>= 1.50)
+    # 4. Hard SL Cap ($2.00–$8.00) & Minimum R:R (>= 1.50)
     sl_dist = round(abs(entry_price - sl_price), 2)
     tp_dist = round(abs(tp_price - entry_price), 2)
     if sl_dist < MIN_GOLD_SL_USD:
@@ -170,11 +310,61 @@ def validate_ai_gold_order(
             "reason": f"Minimum R:R Guard: R:R {rr:.2f} ต่ำกว่าเกณฑ์ขั้นต่ำ {MIN_GOLD_RR_RATIO:.2f}",
         }
 
+    # 5. Risk-Based Lot Sizing Hard Gate (Phase 2)
+    locked_vol = acc_spec["locked_volume"]
+    risk_pct_val: Optional[float] = None
+    risk_usd_val: Optional[float] = None
+    sizing_meta: Dict[str, Any] = {}
+
+    if settings.enable_risk_based_lot_sizing:
+        sizing_info = cli.get_symbol_sizing_info(acc_spec["symbol"])
+        if not sizing_info:
+            return {
+                "valid": False,
+                "code": "REJECTED_SYMBOL_INFO_UNAVAILABLE",
+                "reason": f"ไม่สามารถดึง symbol_info ของ {acc_spec['symbol']} จาก MT5 ได้ — ปฏิเสธออเดอร์ (ห้ามเดาขนาด Lot)",
+            }
+        is_cent = bool(sizing_info.get("is_cent")) or (
+            settings.mt5_cent_login > 0 and acc_spec["login"] == settings.mt5_cent_login
+        )
+        is_demo = bool(sizing_info.get("is_demo")) or (not is_cent)
+        # Demo account strictly stays capped at xau_demo_lot (0.01); Cent uses xau_max_lot
+        max_lot_cap = settings.xau_demo_lot if is_demo else settings.xau_max_lot
+
+        sizing = calculate_risk_based_lot(
+            balance=float(sizing_info["balance"]),
+            risk_pct=float(settings.xau_target_risk_pct),
+            sl_distance_usd=sl_dist,
+            trade_tick_value=float(sizing_info["trade_tick_value"]),
+            trade_tick_size=float(sizing_info["trade_tick_size"]),
+            volume_min=float(sizing_info["volume_min"]),
+            volume_max=float(sizing_info["volume_max"]),
+            volume_step=float(sizing_info["volume_step"]),
+            max_lot_cap=float(max_lot_cap),
+            is_cent=is_cent,
+        )
+        if not sizing.get("valid"):
+            return sizing
+        locked_vol = float(sizing["lot"])
+        risk_pct_val = sizing["risk_pct"]
+        risk_usd_val = sizing["risk_usd"]
+        sizing_meta = {
+            "target_risk_pct": sizing["target_risk_pct"],
+            "value_per_usd_per_lot": sizing["value_per_usd_per_lot"],
+            "raw_lot": sizing["raw_lot"],
+            "max_lot_cap": sizing["max_lot_cap"],
+            "capped": sizing["capped"],
+        }
+
     return {
         "valid": True,
         "code": "PASSED_HARD_RISK_GATE",
         "symbol": acc_spec["symbol"],
-        "locked_volume": acc_spec["locked_volume"],
+        "locked_volume": locked_vol,
+        "lot": locked_vol,
+        "risk_pct": risk_pct_val,
+        "risk_usd": risk_usd_val,
+        "sizing": sizing_meta,
         "direction": dir_up,
         "entry": round(entry_price, 2),
         "sl": round(sl_price, 2),
@@ -238,6 +428,9 @@ def ai_place_market(
     spread_override: Optional[float] = None,
     save_chart: bool = True,
     base_screenshots_dir: Optional[Path] = None,
+    entry_tier: Optional[str] = None,
+    entry_pattern: Optional[str] = None,
+    regime_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     cli = client or mt5_client
     spec = _resolve_gold_account_and_symbol(cli)
@@ -267,25 +460,37 @@ def ai_place_market(
             cancelled_pending.append(po["ticket"])
             _AI_LIMIT_RENEWALS.pop(po["ticket"], None)
 
+    regime_snap = _capture_entry_regime(gate["symbol"], cli, regime_override=regime_override)
+    regime_warn = _log_regime_advisory("MARKET", gate["direction"], gate["symbol"], regime_snap)
+
     order_res = cli.send_order(
         symbol=gate["symbol"],
         direction=gate["direction"],
         volume=gate["locked_volume"],
         sl_price=gate["sl"],
         tp_price=gate["tp"],
-        comment=f"AITrader MKT [{gate['rr_ratio']:.1f}R] {STRATEGY_VERSION}"[:31],
+        comment=f"AITrader MKT {STRATEGY_VERSION}"[:31],
     )
     if order_res.get("success"):
+        filled_entry = float(order_res.get("price", gate["entry"]))
         record_order(
             ticket=order_res.get("ticket"),
             source="AITrader",
             kind="MKT",
             direction=gate["direction"],
-            entry=float(order_res.get("price", gate["entry"])),
+            entry=filled_entry,
             sl=gate["sl"],
             tp=gate["tp"],
             rr=gate["rr_ratio"],
             reason=reason,
+            entry_tier=entry_tier,
+            entry_pattern=entry_pattern or infer_entry_pattern("MKT", reason),
+            lot=gate["locked_volume"],
+            sl_usd=round(abs(filled_entry - gate["sl"]), 2),
+            tp_usd=round(abs(gate["tp"] - filled_entry), 2),
+            risk_pct=gate.get("risk_pct"),
+            risk_usd=gate.get("risk_usd"),
+            regime=regime_snap,
         )
     audit = None
     if save_chart and order_res.get("success"):
@@ -303,6 +508,8 @@ def ai_place_market(
         "cancelled_stale_limits": cancelled_pending,
         "order": order_res,
         "reason": reason,
+        "regime": regime_snap,
+        "regime_advisory_warning": regime_warn,
         "visual_audit": audit,
     }
 
@@ -319,6 +526,9 @@ def ai_place_limit(
     spread_override: Optional[float] = None,
     save_chart: bool = True,
     base_screenshots_dir: Optional[Path] = None,
+    entry_tier: Optional[str] = None,
+    entry_pattern: Optional[str] = None,
+    regime_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     cli = client or mt5_client
     spec = _resolve_gold_account_and_symbol(cli)
@@ -350,6 +560,9 @@ def ai_place_limit(
             replaced_tickets.append(po["ticket"])
             _AI_LIMIT_RENEWALS.pop(po["ticket"], None)
 
+    regime_snap = _capture_entry_regime(gate["symbol"], cli, regime_override=regime_override)
+    regime_warn = _log_regime_advisory("LIMIT", gate["direction"], gate["symbol"], regime_snap)
+
     order_res = cli.send_limit_order(
         symbol=gate["symbol"],
         direction=gate["direction"],
@@ -358,7 +571,7 @@ def ai_place_limit(
         sl_price=gate["sl"],
         tp_price=gate["tp"],
         expiry_minutes=ttl_clamped,
-        comment=f"AITrader LMT [{gate['rr_ratio']:.1f}R] {STRATEGY_VERSION}"[:31],
+        comment=f"AITrader LMT {STRATEGY_VERSION}"[:31],
     )
     if order_res.get("success") and order_res.get("ticket"):
         _AI_LIMIT_RENEWALS[int(order_res["ticket"])] = 0
@@ -372,6 +585,14 @@ def ai_place_limit(
             tp=gate["tp"],
             rr=gate["rr_ratio"],
             reason=reason,
+            entry_tier=entry_tier,
+            entry_pattern=entry_pattern or infer_entry_pattern("LMT", reason),
+            lot=gate["locked_volume"],
+            sl_usd=gate["sl_distance"],
+            tp_usd=gate["tp_distance"],
+            risk_pct=gate.get("risk_pct"),
+            risk_usd=gate.get("risk_usd"),
+            regime=regime_snap,
         )
 
     audit = None
@@ -390,6 +611,8 @@ def ai_place_limit(
         "replaced_pending_tickets": replaced_tickets,
         "order": order_res,
         "reason": reason,
+        "regime": regime_snap,
+        "regime_advisory_warning": regime_warn,
         "visual_audit": audit,
     }
 
@@ -429,6 +652,207 @@ def ai_modify_sltp(
 
     final_tp = float(tp) if tp > 0 else float(pos.get("tp") or 0.0)
     res = cli.modify_position_sltp(ticket=ticket, sl=round(sl, 2), tp=round(final_tp, 2))
+    res["reason"] = reason
+    return res
+
+
+def ai_close_partial(
+    ticket: int,
+    fraction: float,
+    reason: str = "",
+    client: Optional[MT5Client] = None,
+) -> Dict[str, Any]:
+    """
+    Phase 4.3 — Hard-Gated Partial Close CLI tool (AI-invoked only, never automatic).
+    - Requires an existing open Gold position matching `ticket` (never opens opposite side).
+    - Requires 0 < fraction < 1 and non-empty reason.
+    - Floors close volume to `volume_step`; both closed volume AND remaining volume must be >= `volume_min`.
+    """
+    if not settings.enable_post_1r_tools:
+        return {"success": False, "code": "FEATURE_DISABLED", "error": "Post-+1R tools are disabled by config (ENABLE_POST_1R_TOOLS=False)."}
+    if not str(reason or "").strip():
+        return {"success": False, "code": "MISSING_REASON", "error": "ต้องระบุเหตุผล (--reason) ทุกครั้งที่ใช้ close-partial"}
+    if fraction <= 0.0 or fraction >= 1.0:
+        return {"success": False, "code": "INVALID_FRACTION", "error": f"fraction ({fraction}) ต้องอยู่ระหว่าง 0 ถึง 1 (ไม่รวม 0 และ 1)"}
+
+    cli = client or mt5_client
+    if cli is mt5_client and not cli.is_connected:
+        cli.connect()
+
+    open_pos = _open_gold_positions(cli)
+    if not open_pos:
+        return {"success": False, "code": "NO_OPEN_POSITION", "error": "ไม่มีไม้ทองคำเปิดอยู่ ห้ามใช้ close-partial"}
+
+    pos = next((p for p in open_pos if int(p["ticket"]) == int(ticket)), None)
+    if not pos:
+        return {"success": False, "code": "POSITION_NOT_FOUND", "error": f"ไม่พบไม้ทองคำเปิดอยู่ Ticket #{ticket}"}
+
+    symbol = str(pos.get("symbol") or "XAUUSDc")
+    curr_vol = float(pos.get("volume") or 0.0)
+    sizing_info = cli.get_symbol_sizing_info(symbol)
+    if not sizing_info:
+        return {
+            "success": False,
+            "code": "REJECTED_SYMBOL_INFO_UNAVAILABLE",
+            "error": f"ไม่สามารถดึง symbol_info (volume_step/volume_min) ของ {symbol} ได้ — ปฏิเสธ close-partial",
+        }
+
+    vol_min = float(sizing_info["volume_min"])
+    vol_step = float(sizing_info["volume_step"])
+    close_vol = _floor_to_step(curr_vol * float(fraction), vol_step)
+    remaining_vol = round(curr_vol - close_vol, 8)
+
+    if close_vol < vol_min:
+        return {
+            "success": False,
+            "code": "REJECTED_PARTIAL_BELOW_MIN_LOT",
+            "error": f"Lot ที่จะแบ่งปิด ({close_vol:.2f}) ต่ำกว่า volume_min ({vol_min:.2f}) — ปฏิเสธ",
+        }
+    if remaining_vol < vol_min:
+        return {
+            "success": False,
+            "code": "REJECTED_REMAINING_BELOW_MIN_LOT",
+            "error": (
+                f"Lot ที่เหลือหลังแบ่งปิด ({remaining_vol:.2f}) ต่ำกว่า volume_min ({vol_min:.2f}) "
+                f"(ปัจจุบันถือ {curr_vol:.2f} lot, ปิด {close_vol:.2f} lot) — ปฏิเสธ (ใช้คำสั่ง close ปิดทั้งไม้แทน)"
+            ),
+        }
+
+    res = cli.close_partial_position(
+        ticket=int(ticket),
+        volume=close_vol,
+        comment=f"AITrader Part {STRATEGY_VERSION}"[:31],
+    )
+    if res.get("success"):
+        record_order(
+            ticket=int(ticket),
+            source="AITrader",
+            kind="PARTIAL_CLOSE",
+            direction=str(pos.get("direction") or "BUY").upper(),
+            entry=float(res.get("close_price") or pos.get("current_price") or 0.0),
+            sl=float(pos.get("sl") or 0.0),
+            tp=float(pos.get("tp") or 0.0),
+            rr=0.0,
+            reason=f"[PARTIAL {fraction:.2f} | closed={close_vol:.2f} rem={remaining_vol:.2f}] {reason}",
+            lot=close_vol,
+        )
+    res["fraction"] = fraction
+    res["reason"] = reason
+    return res
+
+
+def ai_trail_sl(
+    ticket: int,
+    new_sl: float,
+    reason: str = "",
+    client: Optional[MT5Client] = None,
+    spread_override: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Phase 4.3 — Hard-Gated Trailing Stop CLI tool (AI-invoked only, never automatic).
+    - Moves SL STRICTLY in the profitable direction (never widens risk / never moves SL backwards).
+    - Never places SL on the wrong side of current price.
+    - Enforces minimum buffer from current price >= Spread + $0.15 (configurable via trail_sl_min_buffer_usd).
+    - Requires non-empty reason.
+    """
+    if not settings.enable_post_1r_tools:
+        return {"success": False, "code": "FEATURE_DISABLED", "error": "Post-+1R tools are disabled by config (ENABLE_POST_1R_TOOLS=False)."}
+    if not str(reason or "").strip():
+        return {"success": False, "code": "MISSING_REASON", "error": "ต้องระบุเหตุผล (--reason) ทุกครั้งที่ใช้ trail-sl"}
+    if new_sl <= 0.0:
+        return {"success": False, "code": "INVALID_SL", "error": "new_sl ต้อง > 0 เสมอ"}
+
+    cli = client or mt5_client
+    if cli is mt5_client and not cli.is_connected:
+        cli.connect()
+
+    open_pos = _open_gold_positions(cli)
+    if not open_pos:
+        return {"success": False, "code": "NO_OPEN_POSITION", "error": "ไม่มีไม้ทองคำเปิดอยู่ ห้ามใช้ trail-sl"}
+
+    pos = next((p for p in open_pos if int(p["ticket"]) == int(ticket)), None)
+    if not pos:
+        return {"success": False, "code": "POSITION_NOT_FOUND", "error": f"ไม่พบไม้ทองคำเปิดอยู่ Ticket #{ticket}"}
+
+    symbol = str(pos.get("symbol") or "XAUUSDc")
+    direction = str(pos.get("direction") or "BUY").upper()
+    curr_sl = float(pos.get("sl") or 0.0)
+    curr_tp = float(pos.get("tp") or 0.0)
+    curr_px = float(pos.get("current_price") or 0.0)
+
+    if spread_override is not None:
+        spread = float(spread_override)
+    else:
+        mkt = _live_price_and_spread(cli, symbol, direction)
+        spread = float(mkt.get("spread") or 0.20)
+        if curr_px <= 0:
+            curr_px = float(mkt.get("price") or 0.0)
+
+    min_gap = round(spread + float(settings.trail_sl_min_buffer_usd), 4)
+    sl_rounded = round(float(new_sl), 2)
+
+    if direction == "BUY":
+        if curr_sl > 0 and sl_rounded <= curr_sl:
+            return {
+                "success": False,
+                "code": "REJECTED_SL_BACKWARD",
+                "error": f"BUY trail-sl ห้ามถอยหรือคง SL เดิม: new_sl (${sl_rounded:.2f}) ต้องสูงกว่า current_sl (${curr_sl:.2f})",
+            }
+        if curr_px > 0 and sl_rounded >= curr_px:
+            return {
+                "success": False,
+                "code": "REJECTED_SL_WRONG_SIDE",
+                "error": f"BUY trail-sl อยู่ผิดฝั่งราคา: new_sl (${sl_rounded:.2f}) >= current_price (${curr_px:.2f})",
+            }
+        if curr_px > 0 and (curr_px - sl_rounded) < min_gap:
+            return {
+                "success": False,
+                "code": "REJECTED_SL_TOO_CLOSE",
+                "error": (
+                    f"BUY trail-sl ชิดราคาเกินไป: ห่าง ${curr_px - sl_rounded:.2f} < ขั้นต่ำ ${min_gap:.2f} "
+                    f"(Spread ${spread:.2f} + ${settings.trail_sl_min_buffer_usd:.2f})"
+                ),
+            }
+    else:
+        if curr_sl > 0 and sl_rounded >= curr_sl:
+            return {
+                "success": False,
+                "code": "REJECTED_SL_BACKWARD",
+                "error": f"SELL trail-sl ห้ามถอยหรือคง SL เดิม: new_sl (${sl_rounded:.2f}) ต้องต่ำกว่า current_sl (${curr_sl:.2f})",
+            }
+        if curr_px > 0 and sl_rounded <= curr_px:
+            return {
+                "success": False,
+                "code": "REJECTED_SL_WRONG_SIDE",
+                "error": f"SELL trail-sl อยู่ผิดฝั่งราคา: new_sl (${sl_rounded:.2f}) <= current_price (${curr_px:.2f})",
+            }
+        if curr_px > 0 and (sl_rounded - curr_px) < min_gap:
+            return {
+                "success": False,
+                "code": "REJECTED_SL_TOO_CLOSE",
+                "error": (
+                    f"SELL trail-sl ชิดราคาเกินไป: ห่าง ${sl_rounded - curr_px:.2f} < ขั้นต่ำ ${min_gap:.2f} "
+                    f"(Spread ${spread:.2f} + ${settings.trail_sl_min_buffer_usd:.2f})"
+                ),
+            }
+
+    res = cli.modify_position_sltp(ticket=int(ticket), sl=sl_rounded, tp=round(curr_tp, 2))
+    if res.get("success"):
+        record_order(
+            ticket=int(ticket),
+            source="AITrader",
+            kind="TRAIL_SL",
+            direction=direction,
+            entry=curr_px,
+            sl=sl_rounded,
+            tp=curr_tp,
+            rr=0.0,
+            reason=f"[TRAIL_SL {curr_sl:.2f} -> {sl_rounded:.2f}] {reason}",
+            lot=float(pos.get("volume") or 0.0),
+        )
+    res["previous_sl"] = curr_sl
+    res["new_sl"] = sl_rounded
+    res["min_gap_usd"] = min_gap
     res["reason"] = reason
     return res
 
@@ -1022,16 +1446,29 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="XAU/USD AI Trader Mode Standalone Bridge (Mode 2)")
     parser.add_argument(
         "action",
-        choices=["context", "place-market", "place-limit", "modify-sltp", "cancel-limit", "close", "wait-for-trigger"],
+        choices=[
+            "context",
+            "place-market",
+            "place-limit",
+            "modify-sltp",
+            "close-partial",
+            "trail-sl",
+            "cancel-limit",
+            "close",
+            "wait-for-trigger",
+        ],
     )
     parser.add_argument("--direction", type=str, default="BUY")
     parser.add_argument("--price", type=float, default=0.0, help="Limit entry price")
     parser.add_argument("--sl", type=float, default=0.0, help="Mandatory Hard Stop Loss price")
     parser.add_argument("--tp", type=float, default=0.0, help="Take Profit price")
+    parser.add_argument("--fraction", type=float, default=0.0, help="Partial close fraction (0 < fraction < 1)")
     parser.add_argument("--ttl", type=int, default=15, help="Pending Limit Dead Man's Switch expiry (minutes)")
     parser.add_argument("--ticket", type=int, default=0)
     parser.add_argument("--chart", action="store_true", default=False, help="Render Base-anchored M15+M5 chart")
     parser.add_argument("--reason", "--note", dest="reason", type=str, default="")
+    parser.add_argument("--entry-tier", dest="entry_tier", type=str, default="", help="Telemetry: setup entry_tier label")
+    parser.add_argument("--entry-pattern", dest="entry_pattern", type=str, default="", help="Telemetry: zone_limit / micro_limit / m5_sub / market")
     parser.add_argument("--poll", type=float, default=20.0, help="Radar poll interval in seconds")
     parser.add_argument("--max-wait", type=float, default=900.0, help="Max wait seconds before heartbeat wakeup")
     parser.add_argument("--proximity-atr", type=float, default=0.80, help="ATR multiple proximity threshold to wake AI")
@@ -1046,7 +1483,14 @@ def main() -> None:
     if args.action == "context":
         res = build_gold_ai_context(include_chart=args.chart, event_tag="MANUAL_CONTEXT", note=args.reason)
     elif args.action == "place-market":
-        res = ai_place_market(direction=args.direction, sl=args.sl, tp=args.tp, reason=args.reason or "AI Market Entry")
+        res = ai_place_market(
+            direction=args.direction,
+            sl=args.sl,
+            tp=args.tp,
+            reason=args.reason or "AI Market Entry",
+            entry_tier=args.entry_tier or None,
+            entry_pattern=args.entry_pattern or None,
+        )
     elif args.action == "place-limit":
         res = ai_place_limit(
             direction=args.direction,
@@ -1055,9 +1499,15 @@ def main() -> None:
             tp=args.tp,
             ttl_minutes=args.ttl,
             reason=args.reason or "AI Limit Entry",
+            entry_tier=args.entry_tier or None,
+            entry_pattern=args.entry_pattern or None,
         )
     elif args.action == "modify-sltp":
         res = ai_modify_sltp(ticket=args.ticket, sl=args.sl, tp=args.tp, reason=args.reason or "AI Modify SL/TP")
+    elif args.action == "close-partial":
+        res = ai_close_partial(ticket=args.ticket, fraction=args.fraction, reason=args.reason)
+    elif args.action == "trail-sl":
+        res = ai_trail_sl(ticket=args.ticket, new_sl=args.sl, reason=args.reason)
     elif args.action == "cancel-limit":
         res = ai_cancel_limits(ticket=args.ticket, reason=args.reason or "AI Cancel Limit")
     elif args.action == "close":
