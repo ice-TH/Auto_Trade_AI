@@ -904,3 +904,70 @@ input:focus, select:focus {
   font-feature-settings: "tnum";
 }
 
+/* Privacy Blur / Hide Portfolio Balances */
+.privacy-money {
+  transition: filter 0.2s ease, opacity 0.2s ease;
+}
+
+body.privacy-blur .privacy-money {
+  filter: blur(7px);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.privacy-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  border: 1px solid var(--border-color);
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: var(--radius-full);
+  transition: all 0.15s ease;
+  box-shadow: var(--shadow-sm);
+}
+
+.privacy-toggle-btn:hover {
+  background: var(--bg-card-subtle);
+  color: var(--text-primary);
+  border-color: #cbd5e1;
+}
+
+body.privacy-blur .privacy-toggle-btn {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #334155;
+}
+
+.privacy-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  transition: all 0.15s ease;
+  padding: 0;
+}
+
+.privacy-inline-btn:hover {
+  background: #e2e8f0;
+  color: var(--text-primary);
+}
+
+body.privacy-blur .privacy-inline-btn {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #334155;
+}
+

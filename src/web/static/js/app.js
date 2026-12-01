@@ -17,6 +17,7 @@ let accountWatchInterval = null;
 
 // Initialize on Load
 document.addEventListener("DOMContentLoaded", () => {
+  initBalancePrivacy();
   initClocks();
   initChart();
   loadDataSourceStatus().then(() => {
@@ -40,6 +41,56 @@ function startAccountSwitchWatcher() {
       loadDataSourceStatus();
     }
   }, 10000);
+}
+
+// Portfolio Balance Privacy (Show/Hide/Blur)
+const PRIVACY_STORAGE_KEY = "autotrade_hide_balances";
+
+function isBalanceHidden() {
+  return document.body.classList.contains("privacy-blur");
+}
+
+function formatPortfolioOptionLabels(p) {
+  const curr = p.currency || "USD";
+  const cap = p.initial_capital || 1000;
+  return {
+    full: `${p.name} (${curr} ${cap})`,
+    masked: `${p.name} (${curr} ••••)`,
+  };
+}
+
+function updatePortfolioDropdownPrivacy(isHidden) {
+  const select = document.getElementById("jp-portfolio-select");
+  if (!select) return;
+  Array.from(select.options).forEach(opt => {
+    if (opt.dataset.fullLabel && opt.dataset.maskedLabel) {
+      opt.textContent = isHidden ? opt.dataset.maskedLabel : opt.dataset.fullLabel;
+    }
+  });
+}
+
+function initBalancePrivacy() {
+  const isHidden = localStorage.getItem(PRIVACY_STORAGE_KEY) === "1";
+  applyBalancePrivacy(isHidden);
+}
+
+function applyBalancePrivacy(isHidden) {
+  document.body.classList.toggle("privacy-blur", isHidden);
+  updatePortfolioDropdownPrivacy(isHidden);
+  document.querySelectorAll("[data-privacy-toggle]").forEach(btn => {
+    const iconEl = btn.querySelector(".privacy-icon");
+    const labelEl = btn.querySelector(".privacy-label");
+    if (iconEl) iconEl.textContent = isHidden ? "🙈" : "👁️";
+    if (labelEl) labelEl.textContent = isHidden ? "แสดงยอดเงิน" : "ซ่อนยอดเงิน";
+    btn.setAttribute("aria-pressed", isHidden ? "true" : "false");
+    btn.title = isHidden ? "คลิกเพื่อแสดงยอดเงินในพอร์ต" : "คลิกเพื่อเบลอ/ซ่อนยอดเงินในพอร์ต";
+  });
+}
+
+function toggleBalancePrivacy() {
+  const nextHidden = !isBalanceHidden();
+  localStorage.setItem(PRIVACY_STORAGE_KEY, nextHidden ? "1" : "0");
+  applyBalancePrivacy(nextHidden);
 }
 
 // Data Source Switcher
@@ -1008,7 +1059,7 @@ async function loadMT5Positions() {
         <td>$${p.current_price.toFixed(2)}</td>
         <td style="color: var(--dime-red); font-weight: 700;">$${p.sl ? p.sl.toFixed(2) : '-'}</td>
         <td style="color: var(--dime-green); font-weight: 700;">$${p.tp ? p.tp.toFixed(2) : '-'}</td>
-        <td style="font-weight: 800; color: ${isWin ? 'var(--dime-green)' : 'var(--dime-red)'};">
+        <td class="privacy-money" style="font-weight: 800; color: ${isWin ? 'var(--dime-green)' : 'var(--dime-red)'};">
           ${profitDisplay}
         </td>
         <td>
@@ -1893,8 +1944,11 @@ async function loadJournalPortfolios(autoSelectConnected = false) {
     select.innerHTML = "";
     portfolios.forEach(p => {
       const opt = document.createElement("option");
+      const labels = formatPortfolioOptionLabels(p);
       opt.value = p.id;
-      opt.textContent = `${p.name} (${p.currency || 'USD'} ${p.initial_capital || 1000})`;
+      opt.dataset.fullLabel = labels.full;
+      opt.dataset.maskedLabel = labels.masked;
+      opt.textContent = isBalanceHidden() ? labels.masked : labels.full;
       select.appendChild(opt);
     });
 
@@ -1950,7 +2004,10 @@ async function loadJournalDashboard(portfolioId) {
     if (selectEl) {
       const opt = Array.from(selectEl.options).find(o => o.value === portfolioId);
       if (opt) {
-        opt.textContent = `${p.name} (${p.currency || 'USD'} ${p.initial_capital || 1000})`;
+        const labels = formatPortfolioOptionLabels(p);
+        opt.dataset.fullLabel = labels.full;
+        opt.dataset.maskedLabel = labels.masked;
+        opt.textContent = isBalanceHidden() ? labels.masked : labels.full;
       }
     }
 
@@ -2059,6 +2116,7 @@ function updateJournalDashboardDisplay() {
     elTotRTitle.textContent = isR ? "ผลตอบแทนรวม (Total R)" : (isMoney ? "กำไรขาดทุนสุทธิ (Net P/L)" : "ผลตอบแทนสะสม (% Return)");
   }
   if (elTotR) {
+    elTotR.classList.toggle("privacy-money", isMoney);
     if (isR) {
       const rSign = k.total_r >= 0 ? "+" : "";
       elTotR.textContent = `${rSign}${k.total_r.toFixed(2)} R`;
@@ -2083,11 +2141,13 @@ function updateJournalDashboardDisplay() {
   if (elAvgLTitle) elAvgLTitle.textContent = isR ? "เฉลี่ยแพ้ (Avg Loss R)" : (isMoney ? `เฉลี่ยแพ้ (${curr})` : "เฉลี่ยแพ้ (%)");
 
   if (elAvgW) {
+    elAvgW.classList.toggle("privacy-money", isMoney);
     if (isR) elAvgW.textContent = `+${k.avg_win_r.toFixed(2)} R`;
     else if (isMoney) elAvgW.textContent = `+${formatPortMoney(k.avg_win_pnl || 0, curr)}`;
     else elAvgW.textContent = `+${(((k.avg_win_pnl || 0) / initCap) * 100.0).toFixed(2)}%`;
   }
   if (elAvgL) {
+    elAvgL.classList.toggle("privacy-money", isMoney);
     if (isR) elAvgL.textContent = `${k.avg_loss_r.toFixed(2)} R`;
     else if (isMoney) elAvgL.textContent = `${formatPortMoney(k.avg_loss_pnl || 0, curr)}`;
     else elAvgL.textContent = `${(((k.avg_loss_pnl || 0) / initCap) * 100.0).toFixed(2)}%`;
@@ -2105,17 +2165,20 @@ function updateJournalDashboardDisplay() {
   const elExp = document.getElementById("jp-stat-expectancy");
 
   if (elBt) {
+    elBt.classList.toggle("privacy-money", isMoney);
     if (isR) elBt.textContent = qs.best_trade_r > 0 ? `+${qs.best_trade_r.toFixed(2)} R` : `${qs.best_trade_r.toFixed(2)} R`;
     else if (isMoney) elBt.textContent = (qs.best_trade_pnl >= 0 ? "+" : "") + formatPortMoney(qs.best_trade_pnl, curr);
     else elBt.textContent = `${((qs.best_trade_pnl / initCap) * 100.0).toFixed(2)}%`;
   }
   if (elWt) {
+    elWt.classList.toggle("privacy-money", isMoney);
     if (isR) elWt.textContent = `${qs.worst_trade_r.toFixed(2)} R`;
     else if (isMoney) elWt.textContent = formatPortMoney(qs.worst_trade_pnl, curr);
     else elWt.textContent = `${((qs.worst_trade_pnl / initCap) * 100.0).toFixed(2)}%`;
   }
   if (elBm) elBm.textContent = qs.best_month;
   if (elExp) {
+    elExp.classList.toggle("privacy-money", isMoney);
     if (isR) {
       const expSign = qs.avg_r_per_trade >= 0 ? "+" : "";
       elExp.textContent = `${expSign}${qs.avg_r_per_trade.toFixed(2)} R`;
@@ -2189,10 +2252,10 @@ function renderSetupBreakdownTable(setups) {
         <td style="text-align: center;">
           <span style="font-weight: 700; color: ${s.win_rate >= 50 ? 'var(--dime-green)' : 'var(--dime-amber)'};">${s.win_rate}%</span>
         </td>
-        <td class="jp-num" style="text-align: right; color: ${rColor}; font-weight: 700;">
+        <td class="jp-num ${isMoney ? 'privacy-money' : ''}" style="text-align: right; color: ${rColor}; font-weight: 700;">
           ${avgValFormatted}
         </td>
-        <td class="jp-num" style="text-align: right; color: ${rColor}; font-weight: 800;">
+        <td class="jp-num ${isMoney ? 'privacy-money' : ''}" style="text-align: right; color: ${rColor}; font-weight: 800;">
           ${totValFormatted}
         </td>
       </tr>
@@ -2661,8 +2724,8 @@ function renderJournalTradesTable(trades) {
         <td style="font-weight: 800; color: var(--text-primary);">${t.symbol}</td>
         <td>${dirBadge}</td>
         <td style="font-size: 12px; font-weight: 600;">${t.setup || '-'}</td>
-        <td class="jp-num" style="text-align: right;">${formatPortMoney(t.risk_usd)}</td>
-        <td class="jp-num" style="text-align: right; color: ${pnlColor}; font-weight: 700;">${pnlSign}${formatPortMoney(Math.abs(t.total_pnl))}</td>
+        <td class="jp-num privacy-money" style="text-align: right;">${formatPortMoney(t.risk_usd)}</td>
+        <td class="jp-num privacy-money" style="text-align: right; color: ${pnlColor}; font-weight: 700;">${pnlSign}${formatPortMoney(Math.abs(t.total_pnl))}</td>
         <td class="jp-num" style="text-align: right; color: ${pnlColor}; font-weight: 800;">${rSign}${t.r_multiple.toFixed(2)} R</td>
         <td class="jp-num" style="text-align: right; font-weight: 700; color: ${t.cumulative_r >= 0 ? 'var(--dime-green)' : 'var(--dime-red)'};">${cumSign}${t.cumulative_r.toFixed(2)} R</td>
         <td style="text-align: center;">${outcomeBadge}</td>

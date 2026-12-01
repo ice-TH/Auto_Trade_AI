@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AutoTrade - US Equities & MT5 CFD System (Modern Fintech Light)</title>
-  <link rel="stylesheet" href="/static/css/app.css">
+  <link rel="stylesheet" href="/static/css/app.css?v=20261202_privacy">
   <!-- Offline Standalone TradingView Lightweight Charts Library -->
   <script src="/static/js/lightweight-charts.standalone.production.js"></script>
 </head>
@@ -47,8 +47,13 @@
       </span>
       <span class="pill" id="pill-capital-badge"
         style="background: var(--dime-blue-bg); color: var(--dime-blue); border: 1px solid rgba(37, 99, 235, 0.3);">
-        CAPITAL: <span id="val-header-capital">3,000 THB</span>
+        CAPITAL: <span id="val-header-capital" class="privacy-money">3,000 THB</span>
       </span>
+      <button type="button" class="privacy-toggle-btn" data-privacy-toggle onclick="toggleBalancePrivacy()"
+        title="เปิด/ปิด การเบลอยอดเงินในพอร์ต">
+        <span class="privacy-icon">👁️</span>
+        <span class="privacy-label">ซ่อนยอดเงิน</span>
+      </button>
     </div>
 
     <!-- Multi-timezone Clock -->
@@ -91,7 +96,8 @@
         <div class="card">
           <div class="card-title">Risk Management Rule</div>
           <div class="card-value" style="color: var(--dime-purple);">Leverage ≤ 1:5</div>
-          <div class="card-sub">Capital base: 3,000 THB (~$85 USD). Max Notional: 15,000 THB.</div>
+          <div class="card-sub">Capital base: <span class="privacy-money">3,000 THB (~$85 USD)</span>. Max Notional:
+            <span class="privacy-money">15,000 THB</span>.</div>
         </div>
         <div class="card">
           <div class="card-title">Data Ingestion Engine</div>
@@ -173,7 +179,8 @@
           </label>
           <label
             style="font-size: 12.5px; font-weight: 700; color: #7c3aed; display: flex; align-items: center; gap: 6px; cursor: pointer;">
-            <input type="checkbox" id="check-ai-setup" checked onchange="toggleAISetup()"> 🎯 AI TP/SL &amp; Waiting Zone
+            <input type="checkbox" id="check-ai-setup" checked onchange="toggleAISetup()"> 🎯 AI TP/SL &amp; Waiting
+            Zone
           </label>
           <button class="btn btn-outline" id="btn-fullscreen-chart" onclick="toggleChartFullscreen()"
             style="font-weight: 700;">⛶ ขยายเต็มจอ</button>
@@ -386,18 +393,24 @@
       <!-- Account Summary Cards -->
       <div class="overview-grid">
         <div class="card">
-          <div class="card-title">Account Balance</div>
-          <div class="card-value" style="color: var(--dime-blue);" id="mt5-val-balance">$0.00</div>
-          <div class="card-sub" id="mt5-val-balance-thb">~0.00 THB</div>
+          <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+            <span>Account Balance</span>
+            <button type="button" class="privacy-inline-btn" data-privacy-toggle onclick="toggleBalancePrivacy()"
+              title="เปิด/ปิด การเบลอยอดเงินในพอร์ต">
+              <span class="privacy-icon">👁️</span>
+            </button>
+          </div>
+          <div class="card-value privacy-money" style="color: var(--dime-blue);" id="mt5-val-balance">$0.00</div>
+          <div class="card-sub privacy-money" id="mt5-val-balance-thb">~0.00 THB</div>
         </div>
         <div class="card">
           <div class="card-title">Equity (Net Asset Value)</div>
-          <div class="card-value" style="color: var(--dime-green);" id="mt5-val-equity">$0.00</div>
-          <div class="card-sub" id="mt5-val-equity-thb">~0.00 THB</div>
+          <div class="card-value privacy-money" style="color: var(--dime-green);" id="mt5-val-equity">$0.00</div>
+          <div class="card-sub privacy-money" id="mt5-val-equity-thb">~0.00 THB</div>
         </div>
         <div class="card">
           <div class="card-title">Free Margin</div>
-          <div class="card-value" id="mt5-val-margin">$0.00</div>
+          <div class="card-value privacy-money" id="mt5-val-margin">$0.00</div>
           <div class="card-sub" id="mt5-val-server">Server: Exness-MT5Trial</div>
         </div>
         <div class="card">
@@ -484,8 +497,8 @@
       <div class="overview-grid">
         <div class="card">
           <div class="card-title">Net Return (สุทธิหลังหักต้นทุน)</div>
-          <div class="card-value" style="color: var(--dime-green);" id="bt-net-profit">+0.00 THB</div>
-          <div class="card-sub" id="bt-net-return">+0.00% on 3,000 THB Capital</div>
+          <div class="card-value privacy-money" style="color: var(--dime-green);" id="bt-net-profit">+0.00 THB</div>
+          <div class="card-sub privacy-money" id="bt-net-return">+0.00% on 3,000 THB Capital</div>
         </div>
         <div class="card">
           <div class="card-title">Win Rate (%)</div>
@@ -500,7 +513,7 @@
         <div class="card">
           <div class="card-title">Max Drawdown</div>
           <div class="card-value" style="color: var(--dime-red);" id="bt-max-dd">0.00%</div>
-          <div class="card-sub" id="bt-max-dd-thb">Maximum peak-to-trough drop: 0 THB</div>
+          <div class="card-sub privacy-money" id="bt-max-dd-thb">Maximum peak-to-trough drop: 0 THB</div>
         </div>
       </div>
 
@@ -544,7 +557,8 @@
             <div style="font-size: 12px; color: var(--text-muted);">Cumulative balance starting from 3,000 THB initial
               capital.</div>
           </div>
-          <div style="font-size: 13px; font-weight: 700; color: var(--dime-green);" id="bt-final-equity">
+          <div class="privacy-money" style="font-size: 13px; font-weight: 700; color: var(--dime-green);"
+            id="bt-final-equity">
             Current Equity: 3,000.00 THB
           </div>
         </div>
@@ -857,9 +871,10 @@
               <!-- Populated dynamically -->
             </select>
           </div>
-          <span class="pill" style="background: var(--dime-blue-bg); color: var(--dime-blue);" id="jp-cap-pill">CAPITAL:
+          <span class="pill privacy-money" style="background: var(--dime-blue-bg); color: var(--dime-blue);"
+            id="jp-cap-pill">CAPITAL:
             $1,000</span>
-          <span class="pill" style="background: var(--dime-purple-bg); color: var(--dime-purple);"
+          <span class="pill privacy-money" style="background: var(--dime-purple-bg); color: var(--dime-purple);"
             id="jp-risk-pill">RISK: 1.0% ($10.00/ไม้)</span>
           <span class="pill" id="jp-acc-pill"
             style="background: var(--dime-green-bg); color: var(--dime-green);">ACCOUNT: DEFAULT</span>
@@ -912,9 +927,16 @@
       <!-- 2. Six Executive KPI Cards -->
       <div class="jp-kpi-grid">
         <div class="card" style="padding: 16px;">
-          <div class="card-title">เงินในพอร์ตปัจจุบัน (Balance)</div>
-          <div class="card-value jp-num" style="color: var(--dime-blue);" id="jp-kpi-balance">$1,000.00</div>
-          <div class="card-sub" id="jp-kpi-pnl">Net P/L: $0.00</div>
+          <div class="card-title" style="display: flex; justify-content: space-between; align-items: center;">
+            <span>เงินในพอร์ตปัจจุบัน (Balance)</span>
+            <button type="button" class="privacy-inline-btn" data-privacy-toggle onclick="toggleBalancePrivacy()"
+              title="เปิด/ปิด การเบลอยอดเงินในพอร์ต">
+              <span class="privacy-icon">👁️</span>
+            </button>
+          </div>
+          <div class="card-value jp-num privacy-money" style="color: var(--dime-blue);" id="jp-kpi-balance">$1,000.00
+          </div>
+          <div class="card-sub privacy-money" id="jp-kpi-pnl">Net P/L: $0.00</div>
         </div>
 
         <div class="card" style="padding: 16px;">
@@ -1068,8 +1090,7 @@
               <option value="11">พฤศจิกายน (Nov 2026)</option>
               <option value="12">ธันวาคม (Dec 2026)</option>
             </select>
-            <button type="button" id="jp-cal-latest-btn" onclick="goToLatestCalendarDate(true)"
-              class="btn-secondary"
+            <button type="button" id="jp-cal-latest-btn" onclick="goToLatestCalendarDate(true)" class="btn-secondary"
               style="padding: 4px 10px; font-size: 12px; font-weight: 700; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;"
               title="ไปยังเดือนและวันที่มีการเทรดล่าสุด">
               📅 วันที่ล่าสุด
@@ -1377,7 +1398,7 @@
     </div>
   </div>
 
-  <script src="/static/js/app.js?v=20261123_scroll"></script>
+  <script src="/static/js/app.js?v=20261202_privacy2"></script>
 </body>
 
 </html>
