@@ -252,6 +252,8 @@ async function fetchGoldAnalysis() {
 // Navigation Tabs
 let ordersPollingInterval = null;
 let chartsPollingInterval = null;
+let journalPollingInterval = null;
+let journalPollInFlight = false;
 
 async function updateLiveChartTick() {
   if (!candleSeries || !currentSymbol || !currentTimeframe) return;
@@ -360,6 +362,9 @@ function switchTab(tabId) {
 
   if (tabId === "journal") {
     loadJournalPortfolios(true);
+    startJournalPolling();
+  } else {
+    stopJournalPolling();
   }
 
   if (tabId === "plans") {
@@ -1884,6 +1889,150 @@ async function handleSaveSettings(e) {
 let activeJournalPortfolioId = null;
 let cachedJournalDashboardData = null;
 let journalMetricMode = "R"; // "R", "MONEY", "PERCENT"
+let activePortfolioMt5Matches = false;
+let lastJournalDashboardSig = null;
+
+function buildJournalDashboardSignature(data) {
+  if (!data) return null;
+  return JSON.stringify({
+    k: data.kpi,
+    qs: data.quick_stats,
+    n: (data.cumulative_curve || []).length,
+    p: data.portfolio,
+  });
+}
+
+function renderJournalPortfolioHeader(p, portfolioId) {
+  if (!p) return;
+  const capEl = document.getElementById("jp-cap-pill");
+  const riskEl = document.getElementById("jp-risk-pill");
+  const accEl = document.getElementById("jp-acc-pill");
+  if (capEl) capEl.textContent = `CAPITAL: ${formatPortMoney(p.initial_capital, p.currency)}`;
+  if (riskEl) riskEl.textContent = `RISK: ${p.risk_per_trade_percent}% (${formatPortMoney(p.risk_amount_per_trade, p.currency)}/ไม้)`;
+  if (accEl) accEl.textContent = `ACCOUNT: ${p.account_login || 'DEFAULT'}`;
+
+  const selectEl = document.getElementById("jp-portfolio-select");
+  if (selectEl) {
+    const opt = Array.from(selectEl.options).find(o => o.value === portfolioId);
+    if (opt) {
+      const labels = formatPortfolioOptionLabels(p);
+      opt.dataset.fullLabel = labels.full;
+      opt.dataset.maskedLabel = labels.masked;
+      opt.textContent = isBalanceHidden() ? labels.masked : labels.full;
+    }
+  }
+}
+
+function renderJournalMt5Status(mt5Data) {
+  activePortfolioMt5Matches = Boolean(mt5Data && mt5Data.matches_account);
+  const mt5Pill = document.getElementById("jp-mt5-status-pill");
+  const syncBtn = document.getElementById("btn-sync-mt5");
+  if (!mt5Pill || !mt5Data) return;
+
+  if (mt5Data.mt5_info && mt5Data.mt5_info.connected) {
+    const accNum = mt5Data.mt5_info.login;
+    const accCurr = mt5Data.mt5_info.is_cent ? "USC Cent" : mt5Data.mt5_info.currency;
+    if (mt5Data.matches_account) {
+      mt5Pill.textContent = `🟢 MT5: #${accNum} (${accCurr})`;
+      mt5Pill.style.background = "var(--dime-green-bg)";
+      mt5Pill.style.color = "var(--dime-green)";
+      mt5Pill.style.border = "1px solid rgba(16, 185, 129, 0.4)";
+      if (syncBtn) {
+        syncBtn.disabled = false;
+        syncBtn.title = "ซิงก์ประวัติการเทรดจาก MT5 เข้าพอร์ตนี้";
+        syncBtn.style.opacity = "1";
+      }
+    } else {
+      mt5Pill.textContent = `⚠️ MT5: #${accNum} (คนละบัญชีกับพอร์ตนี้)`;
+      mt5Pill.style.background = "rgba(245, 158, 11, 0.14)";
+      mt5Pill.style.color = "#d97706";
+      mt5Pill.style.border = "1px solid rgba(245, 158, 11, 0.45)";
+      if (syncBtn) {
+        syncBtn.disabled = true;
+        syncBtn.title = `ไม่สามารถซิงก์ได้: พอร์ตนี้ผูกกับบัญชี #${mt5Data.portfolio_account} แต่ MT5 เชื่อมต่อ #${accNum}`;
+        syncBtn.style.opacity = "0.55";
+      }
+    }
+  } else {
+    mt5Pill.textContent = `⚪ MT5: DISCONNECTED`;
+    mt5Pill.style.background = "#f1f5f9";
+    mt5Pill.style.color = "var(--text-muted)";
+    mt5Pill.style.border = "1px solid var(--border-color)";
+    if (syncBtn) {
+      syncBtn.disabled = false;
+      syncBtn.title = "";
+      syncBtn.style.opacity = "1";
+    }
+  }
+}
+
+function startJournalPolling() {
+  if (!journalPollingInterval) {
+    journalPollingInterval = setInterval(pollJournalRealtimeTick, 4000);
+  }
+}
+
+function stopJournalPolling() {
+  if (journalPollingInterval) {
+    clearInterval(journalPollingInterval);
+    journalPollingInterval = null;
+  }
+}
+
+async function pollJournalRealtimeTick() {
+  if (document.hidden || journalPollInFlight || !activeJournalPortfolioId) return;
+  const journalPane = document.getElementById("tab-journal");
+  if (!journalPane || !journalPane.classList.contains("active")) return;
+
+  journalPollInFlight = true;
+  const portfolioId = activeJournalPortfolioId;
+  try {
+    let syncedNewTrades = false;
+    if (activeDataSourceType === "MT5" && activePortfolioMt5Matches) {
+      try {
+        const syncRes = await fetch(`/api/portfolios/${portfolioId}/sync-mt5`, { method: "POST" });
+        if (syncRes.ok) {
+          const syncData = await syncRes.json();
+          syncedNewTrades = (syncData.synced_count || 0) > 0;
+        }
+      } catch (e) {
+        console.warn("Auto MT5 journal sync tick failed:", e);
+      }
+    }
+
+    const [dashRes, mt5Res] = await Promise.all([
+      fetch(`/api/portfolios/${portfolioId}/dashboard`),
+      fetch(`/api/portfolios/${portfolioId}/mt5-status`).catch(() => null),
+    ]);
+
+    if (mt5Res && mt5Res.ok) {
+      const mt5Data = await mt5Res.json();
+      renderJournalMt5Status(mt5Data);
+    }
+
+    if (dashRes && dashRes.ok) {
+      const dashData = await dashRes.json();
+      const nextSig = buildJournalDashboardSignature(dashData);
+      if (syncedNewTrades || nextSig !== lastJournalDashboardSig) {
+        lastJournalDashboardSig = nextSig;
+        cachedJournalDashboardData = dashData;
+        renderJournalPortfolioHeader(dashData.portfolio, portfolioId);
+        updateJournalDashboardDisplay();
+        await loadJournalTrades();
+      }
+    }
+  } catch (err) {
+    console.warn("Journal real-time poll failed:", err);
+  } finally {
+    journalPollInFlight = false;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && document.getElementById("tab-journal")?.classList.contains("active")) {
+    pollJournalRealtimeTick();
+  }
+});
 
 function formatPortMoney(val, currency = null) {
   if (val === undefined || val === null || isNaN(val)) return "-";
@@ -1990,71 +2139,17 @@ async function loadJournalDashboard(portfolioId) {
     if (!res.ok) return;
     const data = await res.json();
     cachedJournalDashboardData = data;
+    lastJournalDashboardSig = buildJournalDashboardSignature(data);
 
     // 1. Update Portfolio Header Context & keep dropdown option label in sync
-    const p = data.portfolio;
-    const capEl = document.getElementById("jp-cap-pill");
-    const riskEl = document.getElementById("jp-risk-pill");
-    const accEl = document.getElementById("jp-acc-pill");
-    if (capEl) capEl.textContent = `CAPITAL: ${formatPortMoney(p.initial_capital, p.currency)}`;
-    if (riskEl) riskEl.textContent = `RISK: ${p.risk_per_trade_percent}% (${formatPortMoney(p.risk_amount_per_trade, p.currency)}/ไม้)`;
-    if (accEl) accEl.textContent = `ACCOUNT: ${p.account_login || 'DEFAULT'}`;
-
-    const selectEl = document.getElementById("jp-portfolio-select");
-    if (selectEl) {
-      const opt = Array.from(selectEl.options).find(o => o.value === portfolioId);
-      if (opt) {
-        const labels = formatPortfolioOptionLabels(p);
-        opt.dataset.fullLabel = labels.full;
-        opt.dataset.maskedLabel = labels.masked;
-        opt.textContent = isBalanceHidden() ? labels.masked : labels.full;
-      }
-    }
+    renderJournalPortfolioHeader(data.portfolio, portfolioId);
 
     // Check MT5 connection status for this portfolio
     try {
       const mt5Res = await fetch(`/api/portfolios/${portfolioId}/mt5-status`);
       if (mt5Res.ok) {
         const mt5Data = await mt5Res.json();
-        const mt5Pill = document.getElementById("jp-mt5-status-pill");
-        const syncBtn = document.getElementById("btn-sync-mt5");
-        if (mt5Pill) {
-          if (mt5Data.mt5_info && mt5Data.mt5_info.connected) {
-            const accNum = mt5Data.mt5_info.login;
-            const accCurr = mt5Data.mt5_info.is_cent ? "USC Cent" : mt5Data.mt5_info.currency;
-            if (mt5Data.matches_account) {
-              mt5Pill.textContent = `🟢 MT5: #${accNum} (${accCurr})`;
-              mt5Pill.style.background = "var(--dime-green-bg)";
-              mt5Pill.style.color = "var(--dime-green)";
-              mt5Pill.style.border = "1px solid rgba(16, 185, 129, 0.4)";
-              if (syncBtn) {
-                syncBtn.disabled = false;
-                syncBtn.title = "ซิงก์ประวัติการเทรดจาก MT5 เข้าพอร์ตนี้";
-                syncBtn.style.opacity = "1";
-              }
-            } else {
-              mt5Pill.textContent = `⚠️ MT5: #${accNum} (คนละบัญชีกับพอร์ตนี้)`;
-              mt5Pill.style.background = "rgba(245, 158, 11, 0.14)";
-              mt5Pill.style.color = "#d97706";
-              mt5Pill.style.border = "1px solid rgba(245, 158, 11, 0.45)";
-              if (syncBtn) {
-                syncBtn.disabled = true;
-                syncBtn.title = `ไม่สามารถซิงก์ได้: พอร์ตนี้ผูกกับบัญชี #${mt5Data.portfolio_account} แต่ MT5 เชื่อมต่อ #${accNum}`;
-                syncBtn.style.opacity = "0.55";
-              }
-            }
-          } else {
-            mt5Pill.textContent = `⚪ MT5: DISCONNECTED`;
-            mt5Pill.style.background = "#f1f5f9";
-            mt5Pill.style.color = "var(--text-muted)";
-            mt5Pill.style.border = "1px solid var(--border-color)";
-            if (syncBtn) {
-              syncBtn.disabled = false;
-              syncBtn.title = "";
-              syncBtn.style.opacity = "1";
-            }
-          }
-        }
+        renderJournalMt5Status(mt5Data);
       }
     } catch (e) {
       console.warn("Could not check MT5 status:", e);
@@ -2133,7 +2228,11 @@ function updateJournalDashboardDisplay() {
     }
   }
   if (elTotRSub) {
-    elTotRSub.textContent = isR ? "ผลตอบแทนสะสมคิดเป็น R" : (isMoney ? "กำไรสุทธิเทียบตามเงินต้น" : `เทียบเงินต้น ${formatPortMoney(initCap, curr)}`);
+    if (!isR && !isMoney) {
+      elTotRSub.innerHTML = `เทียบเงินต้น <span class="privacy-money">${formatPortMoney(initCap, curr)}</span>`;
+    } else {
+      elTotRSub.textContent = isR ? "ผลตอบแทนสะสมคิดเป็น R" : "กำไรสุทธิเทียบตามเงินต้น";
+    }
   }
 
   // Avg Win / Loss
