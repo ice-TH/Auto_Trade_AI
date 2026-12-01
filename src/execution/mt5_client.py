@@ -132,16 +132,17 @@ class MT5Client:
         upper_sym = symbol.upper()
         current_login = self.account_info.get("login")
         
-        # Cent Account Specific Rule: Account #160219615 is strictly restricted ONLY to XAUUSDc
-        if current_login == 160219615:
-            if upper_sym not in ["XAUUSDC", "XAUUSD"]:
-                logger.error(f"Execution rejected for {symbol}: Cent Account #160219615 is strictly restricted ONLY to XAUUSDc.")
+        # Cent Account Specific Rule: Configured Cent account is strictly restricted ONLY to Cent Gold symbol
+        if settings.mt5_cent_login > 0 and current_login == settings.mt5_cent_login:
+            cent_sym = settings.xau_cent_symbol
+            if upper_sym not in [cent_sym.upper(), "XAUUSD"]:
+                logger.error(f"Execution rejected for {symbol}: Cent Account #{current_login} is strictly restricted ONLY to {cent_sym}.")
                 return {
                     "success": False,
-                    "error": f"Safety Guard: Account #{current_login} is strictly locked to trade ONLY XAUUSDc (Attempted: {symbol})."
+                    "error": f"Safety Guard: Account #{current_login} is strictly locked to trade ONLY {cent_sym} (Attempted: {symbol})."
                 }
-            # Normalize symbol to XAUUSDc for this account
-            symbol = "XAUUSDc"
+            # Normalize symbol to configured Cent symbol for this account
+            symbol = cent_sym
         else:
             # For other accounts, enforce Demo check for BTC / Gold / High Risk
             if any(keyword in upper_sym for keyword in ["BTC", "XAU", "GOLD"]):
@@ -450,15 +451,16 @@ class MT5Client:
         upper_sym = symbol.upper()
         current_login = self.account_info.get("login")
         
-        # Cent Account Specific Rule: Account #160219615 is strictly restricted ONLY to XAUUSDc
-        if current_login == 160219615:
-            if upper_sym not in ["XAUUSDC", "XAUUSD"]:
-                logger.error(f"Execution rejected for limit {symbol}: Cent Account #160219615 is strictly restricted ONLY to XAUUSDc.")
+        # Cent Account Specific Rule: Configured Cent account is strictly restricted ONLY to Cent Gold symbol
+        if settings.mt5_cent_login > 0 and current_login == settings.mt5_cent_login:
+            cent_sym = settings.xau_cent_symbol
+            if upper_sym not in [cent_sym.upper(), "XAUUSD"]:
+                logger.error(f"Execution rejected for limit {symbol}: Cent Account #{current_login} is strictly restricted ONLY to {cent_sym}.")
                 return {
                     "success": False,
-                    "error": f"Safety Guard: Account #{current_login} is strictly locked to trade ONLY XAUUSDc (Attempted: {symbol})."
+                    "error": f"Safety Guard: Account #{current_login} is strictly locked to trade ONLY {cent_sym} (Attempted: {symbol})."
                 }
-            symbol = "XAUUSDc"
+            symbol = cent_sym
         else:
             if any(keyword in upper_sym for keyword in ["BTC", "XAU", "GOLD"]):
                 if self.is_connected and not self.account_info.get("is_demo", False):

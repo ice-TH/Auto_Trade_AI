@@ -1189,8 +1189,8 @@ def build_gold_ai_context(
             base_screenshots_dir=base_screenshots_dir,
         )
 
-    login = cli.account_info.get("login") if cli.account_info else setup.get("target_account", 434552387)
-    locked_lot = 0.12 if login == 160219615 else 0.01
+    login = cli.account_info.get("login") if cli.account_info else setup.get("target_account", settings.mt5_demo_login)
+    locked_lot = settings.xau_cent_lot if (settings.mt5_cent_login > 0 and login == settings.mt5_cent_login) else settings.xau_demo_lot
 
     return {
         "mode": "AI_TRADER_RAW_CONTEXT",

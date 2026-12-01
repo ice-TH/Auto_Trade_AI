@@ -18,6 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from config.settings import settings
 from src.analysis.btc_ai_context import (
     MAX_BTC_SPREAD_USD,
     MIN_BTC_RR_RATIO,
@@ -66,10 +67,10 @@ def _resolve_btc_account_and_symbol(cli: MT5Client, adapter: Optional[MT5DataAda
     adp = adapter or MT5DataAdapter()
     resolved = adp._resolve_symbol("BTCUSD") if cli.is_connected else "BTCUSDm"
     return {
-        "login": login or 434552387,
+        "login": login or settings.mt5_demo_login,
         "is_demo": is_demo,
         "symbol": resolved or "BTCUSDm",
-        "locked_volume": 0.01,
+        "locked_volume": settings.btc_demo_lot,
     }
 
 
@@ -98,11 +99,11 @@ def validate_ai_btc_order(
     kind_up = str(order_kind or "MARKET").upper()
 
     # 1. Account & Demo Safety Guard
-    if spec["login"] == 160219615:
+    if settings.mt5_cent_login > 0 and spec["login"] == settings.mt5_cent_login:
         return {
             "valid": False,
             "code": "BLOCKED_CENT_ACCOUNT_GOLD_ONLY",
-            "reason": "Safety Guard: บัญชี Real Cent #160219615 ถูกล็อกไว้เฉพาะทองคำ XAUUSDc เท่านั้น ห้ามเทรด BTC เด็ดขาด",
+            "reason": f"Safety Guard: บัญชี Real Cent #{settings.mt5_cent_login} ถูกล็อกไว้เฉพาะทองคำ {settings.xau_cent_symbol} เท่านั้น ห้ามเทรด BTC เด็ดขาด",
         }
     if cli.is_connected and not spec["is_demo"]:
         return {

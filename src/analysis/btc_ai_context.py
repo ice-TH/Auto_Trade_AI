@@ -1336,8 +1336,8 @@ def build_btc_ai_context(
     spread_ok, spread_msg = is_spread_acceptable(spread, max_allowed_spread=MAX_BTC_SPREAD_USD)
     vol_spike, vol_msg = is_volatility_spike(live_bar_range, curr_atr, spike_multiplier=1.8)
 
-    login = cli.account_info.get("login") if cli.account_info else 434552387
-    is_cent_blocked = (login == 160219615)
+    login = cli.account_info.get("login") if cli.account_info else settings.mt5_demo_login
+    is_cent_blocked = (settings.mt5_cent_login > 0 and login == settings.mt5_cent_login)
 
     open_positions = [
         p for p in (cli.get_open_positions() or [])
@@ -1397,8 +1397,8 @@ def build_btc_ai_context(
             "spread_guard": {"ok": spread_ok, "detail": spread_msg, "max_allowed": MAX_BTC_SPREAD_USD},
             "volatility_spike": {"active": vol_spike, "detail": vol_msg},
             "hard_rules": {
-                "demo_only_account": 434552387,
-                "locked_volume_lot": 0.01,
+                "demo_only_account": settings.mt5_demo_login,
+                "locked_volume_lot": settings.btc_demo_lot,
                 "min_sl_distance_usd": min_sl,
                 "max_sl_distance_usd": max_sl,
                 "sl_atr_band": f"{MIN_BTC_SL_ATR_MULT:.2f}x - {MAX_BTC_SL_ATR_MULT:.2f}x ATR",

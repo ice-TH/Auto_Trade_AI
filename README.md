@@ -124,7 +124,19 @@ python -m src.analysis.playbook_compiler
 pip install -r requirements.txt
 ```
 
-### 2. รันโปรแกรม Web Dashboard
+### 2. ตั้งค่า MT5 และ AI Trader (สำหรับเครื่องใหม่)
+1. เปิดโปรแกรม **MetaTrader 5 (แนะนำ Exness)** และล็อกอินบัญชี Demo หรือ Cent ที่ต้องการใช้งาน
+2. คัดลอก `.env.example` เป็น `.env` แล้วใส่ค่าของเครื่องตัวเอง หรือสั่งให้ AI ช่วยตั้งค่าแบบ Interactive ด้วยคำสั่ง:
+   - พิมพ์ `/setting-ai-trader` ในแชทของ Antigravity AI (ระบบจะแสดงค่าปัจจุบันทั้งหมด เช่น ขนาด Lot, บัญชี MT5, Spread Guard และถามว่าต้องการปรับค่าไหน)
+   - หรือดูค่าปัจจุบันผ่าน CLI:
+     ```bash
+     python -m src.execution.ai_trader_settings_cli show
+     ```
+3. เริ่มรัน AI Trader ด้วย Workflow เดียวกัน:
+   - ทองคำ XAU/USD: `/xauusd-ai-trader-workflow`
+   - บิตคอยน์ BTC/USD: `/btcusd-ai-trader-workflow`
+
+### 3. รันโปรแกรม Web Dashboard
 ```bash
 python run.py
 ```

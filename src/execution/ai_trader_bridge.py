@@ -15,6 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from config.settings import settings
 from src.data.base import TimeFrame
 from src.data.mt5_adapter import MT5DataAdapter
 from src.execution.mt5_client import MT5Client, mt5_client
@@ -34,7 +35,7 @@ from src.risk.news_guard import (
     is_volatility_spike,
 )
 
-MAX_ALLOWED_SPREAD_USD = 0.40
+MAX_ALLOWED_SPREAD_USD = settings.xau_max_spread_usd
 MAX_AI_LIMIT_RENEWALS = 5
 MAX_LIMIT_DRIFT_ATR = 2.0
 
@@ -59,11 +60,15 @@ def _resolve_gold_account_and_symbol(cli: MT5Client, adapter: Optional[MT5DataAd
     if cli is mt5_client and not cli.is_connected:
         cli.connect()
     login = cli.account_info.get("login") if cli.account_info else None
-    if login == 160219615:
-        return {"login": login, "symbol": "XAUUSDc", "locked_volume": 0.12}
+    if settings.mt5_cent_login > 0 and login == settings.mt5_cent_login:
+        return {"login": login, "symbol": settings.xau_cent_symbol, "locked_volume": settings.xau_cent_lot}
     adp = adapter or MT5DataAdapter()
     resolved = adp._resolve_symbol("XAUUSD") if cli.is_connected else "XAUUSDm"
-    return {"login": login or 434552387, "symbol": resolved or "XAUUSDm", "locked_volume": 0.01}
+    return {
+        "login": login or settings.mt5_demo_login,
+        "symbol": resolved or "XAUUSDm",
+        "locked_volume": settings.xau_demo_lot,
+    }
 
 
 def validate_ai_gold_order(

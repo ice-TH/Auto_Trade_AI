@@ -5,7 +5,12 @@ from pydantic import Field
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+    )
 
     app_env: str = "development"
     app_host: str = "127.0.0.1"
@@ -38,6 +43,16 @@ class Settings(BaseSettings):
     mt5_login: int = 0
     mt5_password: str = ""
     mt5_server: str = "Exness-MT5Trial1"
+
+    # AI Trader Account & Lot Configuration (Mode 2)
+    mt5_demo_login: int = 434552387
+    mt5_cent_login: int = 160219615
+    xau_demo_lot: float = 0.01
+    xau_cent_lot: float = 0.12
+    xau_cent_symbol: str = "XAUUSDc"
+    btc_demo_lot: float = 0.01
+    xau_max_spread_usd: float = 0.40
+    btc_max_spread_usd: float = 18.0
 
 settings = Settings()
 
