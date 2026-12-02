@@ -60,7 +60,7 @@ class Settings(BaseSettings):
 
     # Risk-Based Lot Sizing Hard Gate (Phase 2)
     enable_risk_based_lot_sizing: bool = True
-    xau_target_risk_pct: float = 2.81  # Calibrated to Cent 0.12 lot x $8 SL / 3420 USC
+    xau_target_risk_pct: float = 2.00  # Adjusted from 2.81% to 2.00% for better drawdown control
     xau_max_lot: float = 0.24  # 2x legacy Cent lot (0.12); Demo remains capped at xau_demo_lot (0.01)
 
     # Quantitative Market Regime Filter (Phase 3 — Advisory Only, unvalidated initial defaults)
