@@ -29,6 +29,7 @@ from src.analysis.gold_ai_context import (
     build_gold_ai_context,
     extract_fresh_m5_zones,
     render_gold_ai_chart,
+    render_gold_zoom_chart,
 )
 from src.risk.news_guard import (
     TZ_BANGKOK,
@@ -401,6 +402,7 @@ def _save_execution_visual_audit(
     try:
         adp = MT5DataAdapter()
         setup = scan_gold_setup()
+        bars_h1 = adp.get_bars(symbol, TimeFrame.H1, limit=140)
         bars_15m = adp.get_bars(symbol, TimeFrame.M15, limit=100)
         bars_5m = adp.get_bars(symbol, TimeFrame.M5, limit=60)
         return render_gold_ai_chart(
@@ -413,6 +415,7 @@ def _save_execution_visual_audit(
             ai_note=reason,
             extra_audit={"order_result": order_result},
             base_screenshots_dir=base_screenshots_dir,
+            bars_h1=bars_h1,
         )
     except Exception as exc:
         return {"audit_warning": f"Chart audit skipped: {exc}"}
@@ -1448,6 +1451,7 @@ def main() -> None:
         "action",
         choices=[
             "context",
+            "zoom-zone",
             "place-market",
             "place-limit",
             "modify-sltp",
@@ -1465,7 +1469,10 @@ def main() -> None:
     parser.add_argument("--fraction", type=float, default=0.0, help="Partial close fraction (0 < fraction < 1)")
     parser.add_argument("--ttl", type=int, default=15, help="Pending Limit Dead Man's Switch expiry (minutes)")
     parser.add_argument("--ticket", type=int, default=0)
-    parser.add_argument("--chart", action="store_true", default=False, help="Render Base-anchored M15+M5 chart")
+    parser.add_argument("--chart", action="store_true", default=False, help="Render Base-anchored H1+M15+M5 chart")
+    parser.add_argument("--at", type=str, default="", help="Target BKK timestamp for zoom-zone (e.g. '2026-11-27 17:00' or '27/11 17:00')")
+    parser.add_argument("--tf", type=str, choices=["M15", "M5", "BOTH"], default="BOTH", help="Timeframe(s) to render for zoom-zone")
+    parser.add_argument("--bars", type=int, default=60, help="Window bar count around --at for zoom-zone")
     parser.add_argument("--reason", "--note", dest="reason", type=str, default="")
     parser.add_argument("--entry-tier", dest="entry_tier", type=str, default="", help="Telemetry: setup entry_tier label")
     parser.add_argument("--entry-pattern", dest="entry_pattern", type=str, default="", help="Telemetry: zone_limit / micro_limit / m5_sub / market")
@@ -1482,6 +1489,14 @@ def main() -> None:
 
     if args.action == "context":
         res = build_gold_ai_context(include_chart=args.chart, event_tag="MANUAL_CONTEXT", note=args.reason)
+    elif args.action == "zoom-zone":
+        res = render_gold_zoom_chart(
+            center_time_bkk=args.at,
+            tf=args.tf,
+            bars_window=args.bars,
+            focus_price=args.price,
+            note=args.reason or "Historical H1 Zone Inspection",
+        )
     elif args.action == "place-market":
         res = ai_place_market(
             direction=args.direction,

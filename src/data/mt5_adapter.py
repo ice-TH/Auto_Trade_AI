@@ -133,6 +133,74 @@ class MT5DataAdapter(BaseDataAdapter):
 
         return bars
 
+    def get_bars_range(
+        self,
+        symbol: str,
+        timeframe: TimeFrame,
+        date_from: datetime,
+        date_to: datetime,
+    ) -> List[Bar]:
+        """
+        Fetch historical OHLCV bars from MT5 within a specific [date_from, date_to] range.
+        Timezone-aware datetimes are normalized to UTC before querying MT5.
+        """
+        if not MT5_AVAILABLE:
+            logger.warning("MetaTrader5 module not available.")
+            return []
+
+        if not self._ensure_connected():
+            logger.warning("MT5 terminal is not connected.")
+            return []
+
+        mt5_tf = TIMEFRAME_MAP.get(timeframe)
+        if mt5_tf is None:
+            logger.error(f"Unsupported timeframe: {timeframe}")
+            return []
+
+        utc_from = date_from.astimezone(timezone.utc) if date_from.tzinfo else date_from.replace(tzinfo=timezone.utc)
+        utc_to = date_to.astimezone(timezone.utc) if date_to.tzinfo else date_to.replace(tzinfo=timezone.utc)
+
+        actual_symbol = self._resolve_symbol(symbol) or symbol
+        rates = mt5.copy_rates_range(actual_symbol, mt5_tf, utc_from, utc_to)
+        if rates is None or len(rates) == 0:
+            logger.warning(
+                f"No rates returned for {actual_symbol} ({timeframe.value}) in range {utc_from.isoformat()}..{utc_to.isoformat()}."
+            )
+            return []
+
+        import datetime as dt
+
+        tf_delta = {
+            TimeFrame.WEEK: dt.timedelta(days=7),
+            TimeFrame.DAY: dt.timedelta(days=1),
+            TimeFrame.H4: dt.timedelta(hours=4),
+            TimeFrame.H1: dt.timedelta(hours=1),
+            TimeFrame.M15: dt.timedelta(minutes=15),
+            TimeFrame.M5: dt.timedelta(minutes=5),
+            TimeFrame.M1: dt.timedelta(minutes=1),
+        }.get(timeframe, dt.timedelta(minutes=15))
+
+        bars: List[Bar] = []
+        for r in rates:
+            bar_time = datetime.fromtimestamp(int(r["time"]), tz=timezone.utc)
+            bars.append(
+                Bar(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    open_time=bar_time,
+                    close_time=bar_time + tf_delta,
+                    open=float(r["open"]),
+                    high=float(r["high"]),
+                    low=float(r["low"]),
+                    close=float(r["close"]),
+                    volume=float(r["tick_volume"]),
+                    is_confirmed=True,
+                    status=DataStatus.LIVE,
+                    session=SessionType.REGULAR,
+                )
+            )
+        return bars
+
     def get_latest_quote(self, symbol: str) -> Dict[str, Any]:
         """
         Fetch real-time Bid, Ask, Spread quote from MT5.

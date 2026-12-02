@@ -282,7 +282,17 @@ def _draw_candlestick_panel(
         else:
             tick_idxs.append(n - 1)
     ax.set_xticks(tick_idxs)
-    ax.set_xticklabels([to_bangkok(bar_times[i]).strftime("%H:%M") for i in tick_idxs], color="#94a3b8", fontsize=8)
+    span_hours = (
+        (bar_times[-1] - bar_times[0]).total_seconds() / 3600.0
+        if len(bar_times) >= 2
+        else 0.0
+    )
+    tick_fmt = "%d/%m %H:%M" if span_hours > 20.0 else "%H:%M"
+    ax.set_xticklabels(
+        [to_bangkok(bar_times[i]).strftime(tick_fmt) for i in tick_idxs],
+        color="#94a3b8",
+        fontsize=7.5 if span_hours > 20.0 else 8,
+    )
     ax.tick_params(colors="#94a3b8")
     ax.yaxis.tick_right()
     ax.grid(True, linestyle="--", alpha=0.14, color="#64748b")
@@ -305,10 +315,11 @@ def render_gold_ai_chart(
     ai_note: str = "",
     extra_audit: Optional[Dict[str, Any]] = None,
     base_screenshots_dir: Optional[Path] = None,
+    bars_h1: Optional[List[Bar]] = None,
 ) -> Dict[str, str]:
     """
-    Render M15 (80 bars) + M5 (40 bars) side-by-side chart with Base-anchored zones
-    and save both .png and companion .json audit record under screenshots/ai_trader/YYYY-MM-DD/.
+    Render H1 (140 bars) + M15 (80 bars) + M5 (40 bars) side-by-side chart with Base-anchored zones
+    (or M15 + M5 if bars_h1 is not provided) and save both .png and companion .json audit record.
     """
     now_bkk = datetime.now(TZ_BANGKOK)
     root_dir = (base_screenshots_dir or settings.screenshots_dir) / "ai_trader" / now_bkk.strftime("%Y-%m-%d")
@@ -328,10 +339,29 @@ def render_gold_ai_chart(
     fibo_buy = setup_data.get("fibo_buy") or {}
     fibo_sell = setup_data.get("fibo_sell") or {}
 
-    fig, (ax_m15, ax_m5) = plt.subplots(
-        1, 2, figsize=(16, 7.2), gridspec_kw={"width_ratios": [1.25, 1.0], "wspace": 0.12}, facecolor="#0d1117"
-    )
+    if bars_h1:
+        fig, (ax_h1, ax_m15, ax_m5) = plt.subplots(
+            1, 3, figsize=(21, 7.2), gridspec_kw={"width_ratios": [1.15, 1.15, 1.0], "wspace": 0.12}, facecolor="#0d1117"
+        )
+    else:
+        ax_h1 = None
+        fig, (ax_m15, ax_m5) = plt.subplots(
+            1, 2, figsize=(16, 7.2), gridspec_kw={"width_ratios": [1.25, 1.0], "wspace": 0.12}, facecolor="#0d1117"
+        )
     try:
+        if ax_h1 is not None and bars_h1:
+            _draw_candlestick_panel(
+                ax=ax_h1,
+                bars=bars_h1[-140:],
+                all_bars_for_ma=bars_h1,
+                demands=demands,
+                supplies=supplies,
+                fibo_buy=fibo_buy,
+                fibo_sell=fibo_sell,
+                current_price=curr_px,
+                panel_title=f"{symbol} [H1 Macro - {min(len(bars_h1), 140)} Bars (~6d)]",
+                planned_trade=planned_trade,
+            )
         _draw_candlestick_panel(
             ax=ax_m15,
             bars=bars_15m[-80:],
@@ -390,6 +420,192 @@ def render_gold_ai_chart(
         "image_path": str(img_path.resolve()),
         "audit_json_path": str(json_path.resolve()),
     }
+
+
+def _parse_bkk_datetime(at_str: str) -> datetime:
+    """
+    Parse a Bangkok-time string such as '2026-11-27 17:00', '2026-11-27T17:00',
+    or '27/11 17:00' into a timezone-aware datetime (TZ_BANGKOK).
+    """
+    raw = str(at_str or "").strip()
+    if not raw:
+        return datetime.now(TZ_BANGKOK)
+    now_bkk = datetime.now(TZ_BANGKOK)
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(raw, fmt).replace(tzinfo=TZ_BANGKOK)
+        except ValueError:
+            pass
+    for fmt in ("%d/%m %H:%M", "%d/%m/%Y %H:%M"):
+        try:
+            dt_obj = datetime.strptime(raw, fmt)
+            if fmt == "%d/%m %H:%M":
+                dt_obj = dt_obj.replace(year=now_bkk.year)
+            return dt_obj.replace(tzinfo=TZ_BANGKOK)
+        except ValueError:
+            pass
+    try:
+        dt_obj = datetime.fromisoformat(raw)
+        return dt_obj.astimezone(TZ_BANGKOK) if dt_obj.tzinfo else dt_obj.replace(tzinfo=TZ_BANGKOK)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid --at timestamp '{at_str}'. Expected 'YYYY-MM-DD HH:MM' or 'DD/MM HH:MM' (BKK time)."
+        ) from exc
+
+
+def render_gold_zoom_chart(
+    center_time_bkk: str,
+    symbol: str = "XAUUSD",
+    tf: str = "BOTH",
+    bars_window: int = 60,
+    focus_price: float = 0.0,
+    note: str = "",
+    base_screenshots_dir: Optional[Path] = None,
+    bars_override: Optional[Dict[str, List[Bar]]] = None,
+) -> Dict[str, Any]:
+    """
+    Zoom into a specific historical point (from H1) on M15 and/or M5 to inspect
+    the exact Base / Supply / Demand origin zone.
+    """
+    center_dt = _parse_bkk_datetime(center_time_bkk)
+    tf_mode = str(tf or "BOTH").strip().upper()
+    if tf_mode not in ("M15", "M5", "BOTH"):
+        tf_mode = "BOTH"
+    win = max(20, min(int(bars_window or 60), 160))
+    half = win // 2
+
+    bars_15m: List[Bar] = []
+    bars_5m: List[Bar] = []
+    curr_px = 0.0
+
+    if bars_override is not None:
+        bars_15m = list(bars_override.get("M15", []))
+        bars_5m = list(bars_override.get("M5", []))
+        if bars_5m:
+            curr_px = float(bars_5m[-1].close)
+        elif bars_15m:
+            curr_px = float(bars_15m[-1].close)
+    else:
+        adp = MT5DataAdapter()
+        quote = adp.get_latest_quote(symbol)
+        if isinstance(quote, dict) and quote.get("bid"):
+            curr_px = float(quote["bid"])
+        if tf_mode in ("M15", "BOTH"):
+            d_from = center_dt - timedelta(minutes=15 * (half + 20))
+            d_to = center_dt + timedelta(minutes=15 * half)
+            bars_15m = adp.get_bars_range(symbol, TimeFrame.M15, d_from, d_to)
+        if tf_mode in ("M5", "BOTH"):
+            d_from = center_dt - timedelta(minutes=5 * (half + 20))
+            d_to = center_dt + timedelta(minutes=5 * half)
+            bars_5m = adp.get_bars_range(symbol, TimeFrame.M5, d_from, d_to)
+
+    panels: List[Tuple[str, List[Bar]]] = []
+    if tf_mode in ("M15", "BOTH") and bars_15m:
+        panels.append((f"{symbol} [ZOOM M15 @ {center_dt.strftime('%d/%m %H:%M')} BKK]", bars_15m[-win:]))
+    if tf_mode in ("M5", "BOTH") and bars_5m:
+        panels.append((f"{symbol} [ZOOM M5 @ {center_dt.strftime('%d/%m %H:%M')} BKK]", bars_5m[-win:]))
+
+    if not panels:
+        return {
+            "error": f"No historical bars found around {center_dt.strftime('%Y-%m-%d %H:%M')} BKK for {symbol} ({tf_mode}).",
+            "center_time_bkk": center_dt.isoformat(),
+        }
+
+    now_bkk = datetime.now(TZ_BANGKOK)
+    root_dir = (base_screenshots_dir or settings.screenshots_dir) / "ai_trader" / now_bkk.strftime("%Y-%m-%d")
+    root_dir.mkdir(parents=True, exist_ok=True)
+    fname_base = f"{symbol}_ZOOM_{center_dt.strftime('%Y%m%d_%H%M')}_{tf_mode}_{now_bkk.strftime('%H-%M-%S')}"
+    img_path = root_dir / f"{fname_base}.png"
+    json_path = root_dir / f"{fname_base}.json"
+
+    n_panels = len(panels)
+    fig, axes = plt.subplots(
+        1,
+        n_panels,
+        figsize=(16 if n_panels == 2 else 11, 6.8),
+        gridspec_kw={"wspace": 0.12} if n_panels == 2 else None,
+        facecolor="#0d1117",
+    )
+    if n_panels == 1:
+        axes = [axes]
+
+    center_utc = center_dt.astimezone(timezone.utc)
+    summary_stats: Dict[str, Any] = {}
+
+    try:
+        for ax, (title, p_bars) in zip(axes, panels):
+            all_ref = bars_15m if "M15" in title else bars_5m
+            _draw_candlestick_panel(
+                ax=ax,
+                bars=p_bars,
+                all_bars_for_ma=all_ref,
+                demands=[],
+                supplies=[],
+                fibo_buy={},
+                fibo_sell={},
+                current_price=curr_px,
+                panel_title=title,
+                planned_trade=None,
+            )
+            # Vertical marker at the bar closest to center_time_bkk
+            closest_idx = min(
+                range(len(p_bars)),
+                key=lambda i: abs((p_bars[i].open_time - center_utc).total_seconds()),
+            )
+            ax.axvline(closest_idx, color="#38bdf8", linestyle="--", linewidth=1.2, alpha=0.85, zorder=6)
+            if focus_price and focus_price > 0:
+                ax.axhline(focus_price, color="#facc15", linestyle="--", linewidth=1.2, alpha=0.9, zorder=6)
+                ax.text(
+                    0.5,
+                    focus_price,
+                    f" Focus: ${focus_price:.2f}",
+                    color="#facc15",
+                    fontsize=8,
+                    va="bottom",
+                    fontweight="bold",
+                    clip_on=True,
+                    zorder=7,
+                )
+            tf_key = "M15" if "M15" in title else "M5"
+            summary_stats[tf_key] = {
+                "bars_count": len(p_bars),
+                "window_high": round(max(b.high for b in p_bars), 2),
+                "window_low": round(min(b.low for b in p_bars), 2),
+                "center_bar_bkk": to_bangkok(p_bars[closest_idx].open_time).strftime("%Y-%m-%d %H:%M"),
+                "center_bar_ohlc": {
+                    "open": round(p_bars[closest_idx].open, 2),
+                    "high": round(p_bars[closest_idx].high, 2),
+                    "low": round(p_bars[closest_idx].low, 2),
+                    "close": round(p_bars[closest_idx].close, 2),
+                },
+            }
+
+        fig.suptitle(
+            f"AI TRADER HISTORICAL ZONE ZOOM — {symbol} @ {center_dt.strftime('%Y-%m-%d %H:%M')} BKK  |  {note or 'Zone Origin Inspection'}",
+            color="#f1f5f9",
+            fontsize=11.5,
+            fontweight="bold",
+            y=0.98,
+        )
+        plt.savefig(img_path, facecolor="#0d1117", bbox_inches="tight", dpi=130)
+    finally:
+        plt.close(fig)
+
+    payload: Dict[str, Any] = {
+        "timestamp_bkk": now_bkk.isoformat(),
+        "symbol": symbol,
+        "center_time_bkk": center_dt.strftime("%Y-%m-%d %H:%M"),
+        "tf": tf_mode,
+        "focus_price": focus_price,
+        "current_price": curr_px,
+        "note": note,
+        "image_path": str(img_path.resolve()),
+        "audit_json_path": str(json_path.resolve()),
+        "summary": summary_stats,
+    }
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, ensure_ascii=False)
+    return payload
 
 
 def _evaluate_approach_momentum(bars_5m: List[Bar], curr_atr: float) -> Dict[str, Any]:
@@ -1126,7 +1342,7 @@ def build_gold_ai_context(
         bars_15m = bars_override.get("M15", [])
         bars_5m = bars_override.get("M5", [])
     else:
-        bars_h1 = adp.get_bars(symbol, TimeFrame.H1, limit=60)
+        bars_h1 = adp.get_bars(symbol, TimeFrame.H1, limit=140)
         bars_15m = adp.get_bars(symbol, TimeFrame.M15, limit=140)
         bars_5m = adp.get_bars(symbol, TimeFrame.M5, limit=100)
 
@@ -1206,6 +1422,7 @@ def build_gold_ai_context(
             planned_trade=planned_trade,
             ai_note=note,
             base_screenshots_dir=base_screenshots_dir,
+            bars_h1=bars_h1,
         )
 
     login = cli.account_info.get("login") if cli.account_info else setup.get("target_account", settings.mt5_demo_login)

@@ -74,6 +74,7 @@ flowchart TD
    - **เปิดดูรูปกราฟ (`read_file` จาก `chart_artifacts.image_path`) และค้นเว็บข่าว (`search_web`) เฉพาะเมื่อ:**
      1. ราคาจ่อโซนเตรียมเข้าไม้ / เรดาร์ปลุก `LIMIT_APPROACHING` หรือ `ZONE_PROXIMITY` เพื่อสกรีนดง Sideway/Chop และข่าวด่วนก่อนรับไม้
      2. แท่ง M5 กระชากแรงผิดปกติ (`range_x_atr >= 1.5` หรือ `max_recent_m5_range_x_atr >= 1.5`)
+     3. *(เสริมเฉพาะจุด)* เมื่อดูภาพ `H1` ใน `--chart` แล้วพบโซนสำคัญย้อนหลังไกลที่หลุดกรอบ `M15` ปัจจุบัน (เกิน 20 ชม.) ให้ใช้คำสั่ง `zoom-zone` ซูมดู `M15/M5` ของจุดนั้นเพื่อหาขอบ Base ที่คมที่สุดก่อนวาง `place-limit` (ใช้เฉพาะตอนต้องวาง/ปรับไม้จริง ไม่ใช้พร่ำเพรื่อ)
    - **รูปแบบการตอบกลับ:** สรุปสั้นกระชับที่สุด **ไม่เกิน 3–4 บรรทัดต่อรอบ** (ราคา & สภาวะ, สถานะพอร์ต/Limit, การตัดสินใจ, สถานะเรดาร์)
 
 4. **กฎเหล็กด้านตัวเลข, `regime` และ `Hard Risk Gate`:**
@@ -93,9 +94,13 @@ flowchart TD
   ```powershell
   python -m src.execution.ai_trader_bridge context
   ```
-- **ดึงข้อมูลพร้อมวาดกราฟโซน Base (เฉพาะจังหวะจ่อโซน/เช็ก Chop):**
+- **ดึงข้อมูลพร้อมวาดกราฟ 3 จอ (H1 140 แท่ง + M15 80 แท่ง + M5 40 แท่ง — เฉพาะจังหวะจ่อโซน/เช็ก Chop):**
   ```powershell
   python -m src.execution.ai_trader_bridge context --chart --note "Inspect zone before limit fill"
+  ```
+- **ซูมดูโซนย้อนหลังไกลจาก H1 บน M15/M5 (ใช้เฉพาะเมื่อเจอจุดสำคัญบน H1 ที่หลุดกรอบ M15 ปัจจุบัน):**
+  ```powershell
+  python -m src.execution.ai_trader_bridge zoom-zone --at "YYYY-MM-DD HH:MM" --tf BOTH --bars 60 --price <FOCUS_PRICE> --reason "<เหตุผล>"
   ```
 - **วางคำสั่ง Pending Limit ดักต้นทุนคม (ท่าหลักบังคับใช้เมื่อ `SAFE_TO_LIMIT`):**
   ```powershell
