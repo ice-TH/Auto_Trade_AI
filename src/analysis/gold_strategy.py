@@ -1,4 +1,4 @@
-﻿"""
+"""
 XAU/USD (Gold) Strategy Module
 Designed for Antigravity AI to analyze XAUUSD / XAUUSDm / XAUUSDc:
 - Support & Resistance with Role Reversal (Broken Support -> Resistance, Broken Resistance -> Support)
@@ -1214,18 +1214,7 @@ def scan_gold_setup() -> Dict[str, Any]:
                 and not m15_choch_bear
             )
 
-            if has_rejection and not is_chasing_above_zone and not is_asian_session and 0 < sl_distance <= MAX_GOLD_SL_USD and rr_ratio >= MIN_GOLD_RR_RATIO:
-                target_entry = current_price
-                target_sl = raw_sl
-                order_execution_mode = "MARKET"
-                setup_type = "BUY_DEMAND_ZONE"
-                direction = "BUY"
-                best_fibo = best_fibo_buy or best_fibo
-                setup_reason = (
-                    f"ราคาแตะโซน Demand ({nearest_demand['pattern']}) ชิดฐานที่ {nearest_demand['zone_low']} - {nearest_demand['zone_high']} "
-                    f"ยืนยันด้วยแท่งปิด {trigger_tf} พร้อม R:R {rr_ratio:.2f} (Headroom ปลอดภัย {headroom:.2f})"
-                )
-            elif not has_rejection and can_use_limit:
+            if can_use_limit:
                 target_entry = round(limit_entry, 2)
                 target_sl = round(raw_sl, 2)
                 order_execution_mode = "LIMIT"
@@ -1237,21 +1226,7 @@ def scan_gold_setup() -> Dict[str, Any]:
                 best_fibo = best_fibo_buy or best_fibo
                 setup_reason = (
                     f"🎯 แนะนำ Buy Limit ดักย่อที่ Fibo 65% OTE / Demand Base (${target_entry:.2f}) SL ${target_sl:.2f} (R:R {rr_ratio:.2f}) "
-                    f"[Option 2: Dynamic Limit Pre-placement - [XAU-RULE-23]]"
-                )
-            elif has_rejection and (is_chasing_above_zone or is_asian_session) and can_use_limit:
-                target_entry = round(limit_entry, 2)
-                target_sl = round(raw_sl, 2)
-                order_execution_mode = "LIMIT"
-                setup_type = "ACTIONABLE_BUY_LIMIT"
-                direction = "BUY"
-                risk_usd = limit_sl_dist
-                reward_usd = limit_rew_dist
-                rr_ratio = limit_rr
-                best_fibo = best_fibo_buy or best_fibo
-                setup_reason = (
-                    f"🎯 แนะนำ Buy Limit ดักย่อที่ Fibo 65% OTE / Demand Base (${target_entry:.2f}) SL ${target_sl:.2f} (R:R {rr_ratio:.2f}) "
-                    f"[กรองตลาดเอเชีย/ไม่ไล่ราคา]"
+                    "[Limit-Only Mode - [XAU-RULE-23]]"
                 )
             elif not has_rejection:
                 setup_type = "WAITING_FOR_REJECTION"
@@ -1393,18 +1368,7 @@ def scan_gold_setup() -> Dict[str, Any]:
                 and not m15_choch_bull
             )
 
-            if has_rejection and not is_chasing_below_zone and not is_asian_session and 0 < sl_distance <= MAX_GOLD_SL_USD and rr_ratio >= MIN_GOLD_RR_RATIO:
-                target_entry = current_price
-                target_sl = raw_sl
-                order_execution_mode = "MARKET"
-                setup_type = "SELL_SUPPLY_ZONE"
-                direction = "SELL"
-                best_fibo = best_fibo_sell or best_fibo
-                setup_reason = (
-                    f"ราคาแตะโซน Supply ({nearest_supply['pattern']}) ชิดฐานที่ {nearest_supply['zone_low']} - {nearest_supply['zone_high']} "
-                    f"ยืนยันด้วยแท่งปิด {trigger_tf} พร้อม R:R {rr_ratio:.2f}"
-                )
-            elif not has_rejection and can_use_limit:
+            if can_use_limit:
                 target_entry = round(limit_entry, 2)
                 target_sl = round(raw_sl, 2)
                 order_execution_mode = "LIMIT"
@@ -1416,21 +1380,7 @@ def scan_gold_setup() -> Dict[str, Any]:
                 best_fibo = best_fibo_sell or best_fibo
                 setup_reason = (
                     f"🎯 แนะนำ Sell Limit ดักเด้งที่ Fibo 65% OTE / Supply Base (${target_entry:.2f}) SL ${target_sl:.2f} (R:R {rr_ratio:.2f}) "
-                    f"[Option 2: Dynamic Limit Pre-placement - [XAU-RULE-23]]"
-                )
-            elif has_rejection and (is_chasing_below_zone or is_asian_session) and can_use_limit:
-                target_entry = round(limit_entry, 2)
-                target_sl = round(raw_sl, 2)
-                order_execution_mode = "LIMIT"
-                setup_type = "ACTIONABLE_SELL_LIMIT"
-                direction = "SELL"
-                risk_usd = limit_sl_dist
-                reward_usd = limit_rew_dist
-                rr_ratio = limit_rr
-                best_fibo = best_fibo_sell or best_fibo
-                setup_reason = (
-                    f"🎯 แนะนำ Sell Limit ดักเด้งที่ Fibo 65% OTE / Supply Base (${target_entry:.2f}) SL ${target_sl:.2f} (R:R {rr_ratio:.2f}) "
-                    f"[กรองตลาดเอเชีย/ไม่ไล่ราคา]"
+                    f"[Limit-Only Mode - [XAU-RULE-23]]"
                 )
             elif not has_rejection:
                 setup_type = "WAITING_FOR_REJECTION"
