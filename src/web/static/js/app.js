@@ -2295,7 +2295,7 @@ function updateJournalDashboardDisplay() {
   renderSetupBreakdownTable(data.setup_breakdown);
 
   // 4. Render Charts
-  drawCumulativeRChart("jp-cumulative-canvas", data.cumulative_curve);
+  drawCumulativeRChart("jp-cumulative-chart", data.cumulative_curve);
   drawMonthlyRChart("jp-monthly-canvas", data.monthly_performance);
 
   // 5. Render Calendar Heatmap
@@ -2363,6 +2363,29 @@ function renderSetupBreakdownTable(setups) {
 }
 
 let journalCurveWindow = "ALL";
+let journalCurveChart = null;
+let journalCurveSeries = null;
+let journalCurveZeroLine = null;
+let journalCurveMetaMap = new Map();
+let journalCurveResizeObs = null;
+
+function applyJournalCurveZoomPreset(totalCount) {
+  if (!journalCurveChart || totalCount <= 0) return;
+  const ts = journalCurveChart.timeScale();
+  if (journalCurveWindow === "ALL") {
+    ts.fitContent();
+  } else {
+    const n = parseInt(journalCurveWindow, 10);
+    if (totalCount <= n + 1) {
+      ts.fitContent();
+    } else {
+      ts.setVisibleLogicalRange({
+        from: Math.max(0, totalCount - n - 1),
+        to: totalCount - 0.3
+      });
+    }
+  }
+}
 
 function setJournalCurveWindow(win) {
   journalCurveWindow = win;
@@ -2382,122 +2405,36 @@ function setJournalCurveWindow(win) {
     }
   });
 
-  const canvas = document.getElementById("jp-cumulative-canvas");
-  if (canvas) canvas._hoveredIdx = -1;
   const tooltip = document.getElementById("jp-cumulative-tooltip");
   if (tooltip) tooltip.style.display = "none";
 
-  if (cachedJournalDashboardData) {
-    drawCumulativeRChart("jp-cumulative-canvas", cachedJournalDashboardData.cumulative_curve);
+  if (journalCurveChart && journalCurveMetaMap.size > 0) {
+    applyJournalCurveZoomPreset(journalCurveMetaMap.size);
+  } else if (cachedJournalDashboardData) {
+    drawCumulativeRChart("jp-cumulative-chart", cachedJournalDashboardData.cumulative_curve);
   }
 }
 
-function bindCumulativeChartHover(canvas) {
-  if (canvas.dataset.hoverBound === "1") return;
-  canvas.dataset.hoverBound = "1";
+function drawCumulativeRChart(containerId, curveData) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
 
-  canvas.addEventListener("mousemove", (e) => {
-    const state = canvas._chartState;
-    const tooltip = document.getElementById("jp-cumulative-tooltip");
-    if (!state || !state.coords || state.coords.length === 0) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
-
-    if (mouseX < state.padding.left - 10 || mouseX > state.padding.left + state.plotW + 10) {
-      if (canvas._hoveredIdx !== -1) {
-        canvas._hoveredIdx = -1;
-        drawCumulativeRChart(canvas.id, state.rawCurveData);
-      }
-      if (tooltip) tooltip.style.display = "none";
-      return;
-    }
-
-    let nearestIdx = 0;
-    let minDist = Infinity;
-    for (let i = 0; i < state.coords.length; i++) {
-      const d = Math.abs(state.coords[i].x - mouseX);
-      if (d < minDist) {
-        minDist = d;
-        nearestIdx = i;
-      }
-    }
-
-    if (canvas._hoveredIdx !== nearestIdx) {
-      canvas._hoveredIdx = nearestIdx;
-      drawCumulativeRChart(canvas.id, state.rawCurveData);
-    }
-
-    if (tooltip) {
-      const pt = state.coords[nearestIdx];
-      const valSign = pt.val >= 0 ? "+" : "";
-      let cumStr = `${valSign}${pt.val.toFixed(2)} R`;
-      if (state.isMoney) cumStr = `${pt.val >= 0 ? "+" : "-"}${formatPortMoney(Math.abs(pt.val), state.curr)}`;
-      else if (state.isPercent) cumStr = `${valSign}${pt.val.toFixed(2)}%`;
-
-      const rSign = pt.tradeR >= 0 ? "+" : "";
-      const rColor = pt.tradeR > 0 ? "#34d399" : (pt.tradeR < 0 ? "#f87171" : "#cbd5e1");
-      const headerLabel = pt.trade_no === 0
-        ? "จุดเริ่มต้น (Start)"
-        : `#${pt.trade_no}${pt.date ? " • " + pt.date : ""}${pt.symbol ? " • " + pt.symbol : ""}`;
-
-      tooltip.innerHTML = pt.trade_no === 0
-        ? `<div style="font-weight:700;">${headerLabel}</div><div>สะสม: <strong>${cumStr}</strong></div>`
-        : `<div style="font-weight:700; color:#e2e8f0; margin-bottom:2px;">${headerLabel}</div>
-           <div>ไม้เดียว: <strong style="color:${rColor};">${rSign}${Number(pt.tradeR || 0).toFixed(2)} R</strong></div>
-           <div>สะสมรวม: <strong>${cumStr}</strong></div>`;
-
-      tooltip.style.display = "block";
-      const ttW = tooltip.offsetWidth || 160;
-      const ttH = tooltip.offsetHeight || 56;
-      let left = pt.x + 12;
-      if (left + ttW > rect.width - 8) left = pt.x - ttW - 12;
-      if (left < 6) left = 6;
-      let top = Math.min(Math.max(mouseY - ttH / 2, 6), rect.height - ttH - 6);
-      tooltip.style.left = `${left}px`;
-      tooltip.style.top = `${top}px`;
-    }
-  });
-
-  canvas.addEventListener("mouseleave", () => {
-    const state = canvas._chartState;
-    const tooltip = document.getElementById("jp-cumulative-tooltip");
-    if (tooltip) tooltip.style.display = "none";
-    if (canvas._hoveredIdx !== -1) {
-      canvas._hoveredIdx = -1;
-      if (state && state.rawCurveData) {
-        drawCumulativeRChart(canvas.id, state.rawCurveData);
-      }
-    }
-  });
-}
-
-function drawCumulativeRChart(canvasId, curveData) {
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) return;
-  bindCumulativeChartHover(canvas);
-
-  const ctx = canvas.getContext("2d");
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) return;
-  canvas.width = rect.width * dpr;
-  canvas.height = rect.height * dpr;
-  ctx.scale(dpr, dpr);
-
-  const w = rect.width;
-  const h = rect.height;
-  ctx.clearRect(0, 0, w, h);
+  const tooltip = document.getElementById("jp-cumulative-tooltip");
+  if (tooltip) tooltip.style.display = "none";
 
   if (!curveData || curveData.length === 0) {
-    canvas._chartState = null;
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "13px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("ยังไม่มีประวัติการเทรดเพื่อพล็อตกราฟ", w / 2, h / 2);
+    if (journalCurveChart) {
+      journalCurveChart.remove();
+      journalCurveChart = null;
+      journalCurveSeries = null;
+      journalCurveZeroLine = null;
+    }
+    journalCurveMetaMap.clear();
+    container.innerHTML = `<div style="height:100%; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-size:13px;">ยังไม่มีประวัติการเทรดเพื่อพล็อตกราฟ</div>`;
     return;
   }
+
+  if (!window.LightweightCharts) return;
 
   const isR = (journalMetricMode === "R");
   const isMoney = (journalMetricMode === "MONEY");
@@ -2511,187 +2448,190 @@ function drawCumulativeRChart(canvasId, curveData) {
     return c.cumulative_r || 0;
   }
 
-  // Apply trade window filter while preserving cumulative baseline
-  const winLimit = journalCurveWindow === "ALL" ? curveData.length : parseInt(journalCurveWindow, 10);
-  const startIdx = Math.max(0, curveData.length - winLimit);
-  const visibleSlice = curveData.slice(startIdx);
-  const baseItem = startIdx > 0 ? curveData[startIdx - 1] : null;
-  const basePoint = baseItem
-    ? { trade_no: baseItem.trade_no, date: baseItem.date, symbol: baseItem.symbol, tradeR: baseItem.r, val: toMetricVal(baseItem) }
-    : { trade_no: 0, date: "", symbol: "", tradeR: 0, val: 0.0 };
-
-  const points = [basePoint, ...visibleSlice.map(c => ({
-    trade_no: c.trade_no,
-    date: c.date || "",
-    symbol: c.symbol || "",
-    tradeR: c.r || 0,
-    val: toMetricVal(c)
-  }))];
-
-  const lastPointVal = points[points.length - 1].val;
-  const isPositive = lastPointVal >= 0;
-  const valSign = lastPointVal >= 0 ? "+" : "";
-  let tagText = ` ${valSign}${lastPointVal.toFixed(2)} R`;
-  if (isMoney) tagText = ` ${lastPointVal >= 0 ? "+" : "-"}${formatPortMoney(Math.abs(lastPointVal), curr)}`;
-  if (isPercent) tagText = ` ${valSign}${lastPointVal.toFixed(2)}%`;
-
-  ctx.font = "bold 11px ui-monospace, monospace";
-  const tagWidth = ctx.measureText(tagText).width;
-
-  const padding = { top: 25, right: Math.max(54, Math.ceil(tagWidth) + 14), bottom: 32, left: 58 };
-  const plotW = w - padding.left - padding.right;
-  const plotH = h - padding.top - padding.bottom;
-
-  let minVal = Math.min(...points.map(p => p.val), -0.5);
-  let maxVal = Math.max(...points.map(p => p.val), 0.5);
-  if (minVal === maxVal) { minVal -= 1; maxVal += 1; }
-
-  // Draw Horizontal Zero Line
-  const zeroY = padding.top + plotH - ((0 - minVal) / (maxVal - minVal)) * plotH;
-  ctx.strokeStyle = "#cbd5e1";
-  ctx.setLineDash([4, 4]);
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(padding.left, zeroY);
-  ctx.lineTo(padding.left + plotW, zeroY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Label 0 line
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "10px ui-monospace, monospace";
-  ctx.textAlign = "right";
-  ctx.fillText("0.0", padding.left - 6, zeroY + 3.5);
-
-  // Label Max & Min
-  function formatAxisVal(v) {
-    if (isR) return `${v.toFixed(1)} R`;
-    if (isPercent) return `${v.toFixed(1)}%`;
-    return formatPortMoney(v, curr);
+  function formatMetricLabel(v) {
+    const sign = v >= 0 ? "+" : "";
+    if (isR) return `${sign}${v.toFixed(2)} R`;
+    if (isPercent) return `${sign}${v.toFixed(2)}%`;
+    return `${v >= 0 ? "+" : "-"}${formatPortMoney(Math.abs(v), curr)}`;
   }
-  ctx.fillText(formatAxisVal(maxVal), padding.left - 6, padding.top + 4);
-  ctx.fillText(formatAxisVal(minVal), padding.left - 6, padding.top + plotH);
 
-  // Map Coordinates
-  const coords = points.map((p, i) => {
-    const x = padding.left + (i / Math.max(points.length - 1, 1)) * plotW;
-    const y = padding.top + plotH - ((p.val - minVal) / (maxVal - minVal)) * plotH;
-    return { x, y, val: p.val, trade_no: p.trade_no, date: p.date, symbol: p.symbol, tradeR: p.tradeR };
+  // Build sequential trade points (equal horizontal spacing, no weekend gaps)
+  const baseTs = 1700000000;
+  journalCurveMetaMap.clear();
+  const seriesData = [];
+
+  const startTime = baseTs;
+  journalCurveMetaMap.set(startTime, {
+    trade_no: 0,
+    date: "",
+    symbol: "",
+    tradeR: 0,
+    val: 0.0
+  });
+  seriesData.push({ time: startTime, value: 0.0 });
+
+  curveData.forEach((c, idx) => {
+    const t = baseTs + (idx + 1) * 86400;
+    const val = toMetricVal(c);
+    journalCurveMetaMap.set(t, {
+      trade_no: c.trade_no,
+      date: c.date || "",
+      symbol: c.symbol || "",
+      tradeR: c.r || 0,
+      val
+    });
+    seriesData.push({ time: t, value: val });
   });
 
-  // Draw X-Axis Trade-Number Ticks
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "10px ui-monospace, monospace";
-  ctx.textAlign = "center";
-  const tickCount = Math.min(5, coords.length);
-  let lastTickX = -Infinity;
-  for (let t = 0; t < tickCount; t++) {
-    const idx = tickCount === 1 ? 0 : Math.round((t * (coords.length - 1)) / (tickCount - 1));
-    const c = coords[idx];
-    if (c.x - lastTickX >= 36) {
-      ctx.fillText(`#${c.trade_no}`, c.x, padding.top + plotH + 17);
-      lastTickX = c.x;
+  // Initialize LightweightCharts once per container mount
+  if (!journalCurveChart) {
+    container.innerHTML = "";
+    const rect = container.getBoundingClientRect();
+    journalCurveChart = LightweightCharts.createChart(container, {
+      width: Math.max(rect.width, 280),
+      height: Math.max(rect.height, 220),
+      layout: {
+        background: { type: "solid", color: "transparent" },
+        textColor: "#64748b",
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        fontSize: 11
+      },
+      grid: {
+        vertLines: { color: "rgba(226, 232, 240, 0.45)" },
+        horzLines: { color: "rgba(226, 232, 240, 0.55)" }
+      },
+      rightPriceScale: {
+        borderColor: "#e2e8f0",
+        scaleMargins: { top: 0.14, bottom: 0.12 }
+      },
+      timeScale: {
+        borderColor: "#e2e8f0",
+        rightOffset: 4,
+        barSpacing: 12,
+        minBarSpacing: 2,
+        tickMarkFormatter: (time) => {
+          const meta = journalCurveMetaMap.get(time);
+          return meta ? `#${meta.trade_no}` : "";
+        }
+      },
+      localization: {
+        timeFormatter: (time) => {
+          const meta = journalCurveMetaMap.get(time);
+          return meta ? (meta.trade_no === 0 ? "Start" : `#${meta.trade_no}`) : "";
+        }
+      },
+      crosshair: {
+        mode: LightweightCharts.CrosshairMode.Normal,
+        vertLine: { color: "rgba(100, 116, 139, 0.45)", width: 1, style: LightweightCharts.LineStyle.Dashed, labelVisible: false },
+        horzLine: { color: "rgba(100, 116, 139, 0.45)", width: 1, style: LightweightCharts.LineStyle.Dashed }
+      },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true }
+    });
+
+    const baselineOpts = {
+      baseValue: { type: "price", price: 0 },
+      topLineColor: "#10b981",
+      topFillColor1: "rgba(16, 185, 129, 0.28)",
+      topFillColor2: "rgba(16, 185, 129, 0.02)",
+      bottomLineColor: "#ef4444",
+      bottomFillColor1: "rgba(239, 68, 68, 0.02)",
+      bottomFillColor2: "rgba(239, 68, 68, 0.28)",
+      lineWidth: 2.5,
+      crosshairMarkerVisible: true,
+      crosshairMarkerRadius: 5,
+      lastValueVisible: true,
+      priceLineVisible: false
+    };
+
+    if (typeof journalCurveChart.addBaselineSeries === "function") {
+      journalCurveSeries = journalCurveChart.addBaselineSeries(baselineOpts);
+    } else if (LightweightCharts.BaselineSeries) {
+      journalCurveSeries = journalCurveChart.addSeries(LightweightCharts.BaselineSeries, baselineOpts);
+    }
+
+    if (journalCurveSeries) {
+      journalCurveZeroLine = journalCurveSeries.createPriceLine({
+        price: 0,
+        color: "#cbd5e1",
+        lineWidth: 1,
+        lineStyle: LightweightCharts.LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: "0.0"
+      });
+    }
+
+    journalCurveChart.subscribeCrosshairMove((param) => {
+      const tt = document.getElementById("jp-cumulative-tooltip");
+      if (!tt || !param || !param.point || param.time === undefined || !journalCurveSeries) {
+        if (tt) tt.style.display = "none";
+        return;
+      }
+
+      const meta = journalCurveMetaMap.get(param.time);
+      if (!meta) {
+        tt.style.display = "none";
+        return;
+      }
+
+      const modeIsR = (journalMetricMode === "R");
+      const modeIsMoney = (journalMetricMode === "MONEY");
+      const modeIsPct = (journalMetricMode === "PERCENT");
+      const activeCurr = cachedJournalDashboardData?.portfolio?.currency || "USD";
+      const valSign = meta.val >= 0 ? "+" : "";
+      let cumStr = `${valSign}${meta.val.toFixed(2)} R`;
+      if (modeIsMoney) cumStr = `${meta.val >= 0 ? "+" : "-"}${formatPortMoney(Math.abs(meta.val), activeCurr)}`;
+      else if (modeIsPct) cumStr = `${valSign}${meta.val.toFixed(2)}%`;
+
+      const rSign = meta.tradeR >= 0 ? "+" : "";
+      const rColor = meta.tradeR > 0 ? "#34d399" : (meta.tradeR < 0 ? "#f87171" : "#cbd5e1");
+      const headerLabel = meta.trade_no === 0
+        ? "จุดเริ่มต้น (Start)"
+        : `#${meta.trade_no}${meta.date ? " • " + meta.date : ""}${meta.symbol ? " • " + meta.symbol : ""}`;
+
+      tt.innerHTML = meta.trade_no === 0
+        ? `<div style="font-weight:700;">${headerLabel}</div><div>สะสม: <strong>${cumStr}</strong></div>`
+        : `<div style="font-weight:700; color:#e2e8f0; margin-bottom:2px;">${headerLabel}</div>
+           <div>ไม้เดียว: <strong style="color:${rColor};">${rSign}${Number(meta.tradeR || 0).toFixed(2)} R</strong></div>
+           <div>สะสมรวม: <strong>${cumStr}</strong></div>`;
+
+      tt.style.display = "block";
+      const cRect = container.getBoundingClientRect();
+      const ttW = tt.offsetWidth || 165;
+      const ttH = tt.offsetHeight || 56;
+      let left = param.point.x + 14;
+      if (left + ttW > cRect.width - 10) left = param.point.x - ttW - 14;
+      if (left < 6) left = 6;
+      let top = Math.min(Math.max(param.point.y - ttH / 2, 6), cRect.height - ttH - 6);
+      tt.style.left = `${left}px`;
+      tt.style.top = `${top}px`;
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      if (journalCurveResizeObs) journalCurveResizeObs.disconnect();
+      journalCurveResizeObs = new ResizeObserver((entries) => {
+        if (!journalCurveChart) return;
+        for (const entry of entries) {
+          const { width, height } = entry.contentRect;
+          if (width > 0 && height > 0) {
+            journalCurveChart.applyOptions({ width, height });
+          }
+        }
+      });
+      journalCurveResizeObs.observe(container);
     }
   }
 
-  // Gradient Fill Area
-  const grad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
-  if (isPositive) {
-    grad.addColorStop(0, "rgba(16, 185, 129, 0.25)");
-    grad.addColorStop(1, "rgba(16, 185, 129, 0.01)");
-  } else {
-    grad.addColorStop(0, "rgba(239, 68, 68, 0.25)");
-    grad.addColorStop(1, "rgba(239, 68, 68, 0.01)");
-  }
-
-  ctx.beginPath();
-  ctx.moveTo(coords[0].x, zeroY);
-  coords.forEach(c => ctx.lineTo(c.x, c.y));
-  ctx.lineTo(coords[coords.length - 1].x, zeroY);
-  ctx.closePath();
-  ctx.fillStyle = grad;
-  ctx.fill();
-
-  // Draw Line
-  ctx.strokeStyle = isPositive ? "#10b981" : "#ef4444";
-  ctx.lineWidth = 2.5;
-  ctx.lineJoin = "round";
-  ctx.beginPath();
-  coords.forEach((c, idx) => {
-    if (idx === 0) ctx.moveTo(c.x, c.y);
-    else ctx.lineTo(c.x, c.y);
-  });
-  ctx.stroke();
-
-  // Adaptive Point Markers (prevent overlap when trade count grows)
-  const stepX = plotW / Math.max(coords.length - 1, 1);
-  if (stepX >= 8) {
-    const radius = stepX >= 14 ? 3.5 : 2;
-    const strokeW = stepX >= 14 ? 2 : 1.5;
-    coords.forEach((c, idx) => {
-      if (idx === 0) return;
-      ctx.fillStyle = "#ffffff";
-      ctx.strokeStyle = c.val >= 0 ? "#10b981" : "#ef4444";
-      ctx.lineWidth = strokeW;
-      ctx.beginPath();
-      ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+  if (journalCurveSeries) {
+    journalCurveSeries.applyOptions({
+      priceFormat: {
+        type: "custom",
+        formatter: (price) => formatMetricLabel(price)
+      }
     });
-  } else {
-    const lastPt = coords[coords.length - 1];
-    ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = lastPt.val >= 0 ? "#10b981" : "#ef4444";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(lastPt.x, lastPt.y, 3.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    journalCurveSeries.setData(seriesData);
+    applyJournalCurveZoomPreset(seriesData.length);
   }
-
-  // Hover Crosshair & Highlighted Dot
-  const hoveredIdx = typeof canvas._hoveredIdx === "number" ? canvas._hoveredIdx : -1;
-  if (hoveredIdx >= 0 && hoveredIdx < coords.length) {
-    const hc = coords[hoveredIdx];
-    ctx.save();
-    ctx.strokeStyle = "rgba(100, 116, 139, 0.45)";
-    ctx.setLineDash([3, 3]);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(hc.x, padding.top);
-    ctx.lineTo(hc.x, padding.top + plotH);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.fillStyle = hc.val >= 0 ? "#10b981" : "#ef4444";
-    ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(hc.x, hc.y, 5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Tag at last point (clamped inside right padding)
-  const lastC = coords[coords.length - 1];
-  ctx.fillStyle = isPositive ? "#059669" : "#dc2626";
-  ctx.font = "bold 11px ui-monospace, monospace";
-  ctx.textAlign = "left";
-  ctx.fillText(tagText, lastC.x + 4, lastC.y - 4);
-
-  canvas._chartState = {
-    rawCurveData: curveData,
-    coords,
-    padding,
-    plotW,
-    plotH,
-    isR,
-    isMoney,
-    isPercent,
-    curr,
-    initCap
-  };
 }
 
 function drawMonthlyRChart(canvasId, monthlyData) {
