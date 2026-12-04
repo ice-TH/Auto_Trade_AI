@@ -2362,13 +2362,126 @@ function renderSetupBreakdownTable(setups) {
   }).join("");
 }
 
+let journalCurveWindow = "ALL";
+
+function setJournalCurveWindow(win) {
+  journalCurveWindow = win;
+  ["50", "100", "ALL"].forEach(w => {
+    const btn = document.getElementById(`btn-curve-${w}`);
+    if (!btn) return;
+    if (w === win) {
+      btn.classList.add("btn-primary");
+      btn.style.background = "";
+      btn.style.color = "";
+      btn.style.boxShadow = "";
+    } else {
+      btn.classList.remove("btn-primary");
+      btn.style.background = "transparent";
+      btn.style.color = "var(--text-secondary)";
+      btn.style.boxShadow = "none";
+    }
+  });
+
+  const canvas = document.getElementById("jp-cumulative-canvas");
+  if (canvas) canvas._hoveredIdx = -1;
+  const tooltip = document.getElementById("jp-cumulative-tooltip");
+  if (tooltip) tooltip.style.display = "none";
+
+  if (cachedJournalDashboardData) {
+    drawCumulativeRChart("jp-cumulative-canvas", cachedJournalDashboardData.cumulative_curve);
+  }
+}
+
+function bindCumulativeChartHover(canvas) {
+  if (canvas.dataset.hoverBound === "1") return;
+  canvas.dataset.hoverBound = "1";
+
+  canvas.addEventListener("mousemove", (e) => {
+    const state = canvas._chartState;
+    const tooltip = document.getElementById("jp-cumulative-tooltip");
+    if (!state || !state.coords || state.coords.length === 0) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
+
+    if (mouseX < state.padding.left - 10 || mouseX > state.padding.left + state.plotW + 10) {
+      if (canvas._hoveredIdx !== -1) {
+        canvas._hoveredIdx = -1;
+        drawCumulativeRChart(canvas.id, state.rawCurveData);
+      }
+      if (tooltip) tooltip.style.display = "none";
+      return;
+    }
+
+    let nearestIdx = 0;
+    let minDist = Infinity;
+    for (let i = 0; i < state.coords.length; i++) {
+      const d = Math.abs(state.coords[i].x - mouseX);
+      if (d < minDist) {
+        minDist = d;
+        nearestIdx = i;
+      }
+    }
+
+    if (canvas._hoveredIdx !== nearestIdx) {
+      canvas._hoveredIdx = nearestIdx;
+      drawCumulativeRChart(canvas.id, state.rawCurveData);
+    }
+
+    if (tooltip) {
+      const pt = state.coords[nearestIdx];
+      const valSign = pt.val >= 0 ? "+" : "";
+      let cumStr = `${valSign}${pt.val.toFixed(2)} R`;
+      if (state.isMoney) cumStr = `${pt.val >= 0 ? "+" : "-"}${formatPortMoney(Math.abs(pt.val), state.curr)}`;
+      else if (state.isPercent) cumStr = `${valSign}${pt.val.toFixed(2)}%`;
+
+      const rSign = pt.tradeR >= 0 ? "+" : "";
+      const rColor = pt.tradeR > 0 ? "#34d399" : (pt.tradeR < 0 ? "#f87171" : "#cbd5e1");
+      const headerLabel = pt.trade_no === 0
+        ? "จุดเริ่มต้น (Start)"
+        : `#${pt.trade_no}${pt.date ? " • " + pt.date : ""}${pt.symbol ? " • " + pt.symbol : ""}`;
+
+      tooltip.innerHTML = pt.trade_no === 0
+        ? `<div style="font-weight:700;">${headerLabel}</div><div>สะสม: <strong>${cumStr}</strong></div>`
+        : `<div style="font-weight:700; color:#e2e8f0; margin-bottom:2px;">${headerLabel}</div>
+           <div>ไม้เดียว: <strong style="color:${rColor};">${rSign}${Number(pt.tradeR || 0).toFixed(2)} R</strong></div>
+           <div>สะสมรวม: <strong>${cumStr}</strong></div>`;
+
+      tooltip.style.display = "block";
+      const ttW = tooltip.offsetWidth || 160;
+      const ttH = tooltip.offsetHeight || 56;
+      let left = pt.x + 12;
+      if (left + ttW > rect.width - 8) left = pt.x - ttW - 12;
+      if (left < 6) left = 6;
+      let top = Math.min(Math.max(mouseY - ttH / 2, 6), rect.height - ttH - 6);
+      tooltip.style.left = `${left}px`;
+      tooltip.style.top = `${top}px`;
+    }
+  });
+
+  canvas.addEventListener("mouseleave", () => {
+    const state = canvas._chartState;
+    const tooltip = document.getElementById("jp-cumulative-tooltip");
+    if (tooltip) tooltip.style.display = "none";
+    if (canvas._hoveredIdx !== -1) {
+      canvas._hoveredIdx = -1;
+      if (state && state.rawCurveData) {
+        drawCumulativeRChart(canvas.id, state.rawCurveData);
+      }
+    }
+  });
+}
+
 function drawCumulativeRChart(canvasId, curveData) {
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
+  bindCumulativeChartHover(canvas);
 
   const ctx = canvas.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
   canvas.width = rect.width * dpr;
   canvas.height = rect.height * dpr;
   ctx.scale(dpr, dpr);
@@ -2378,6 +2491,7 @@ function drawCumulativeRChart(canvasId, curveData) {
   ctx.clearRect(0, 0, w, h);
 
   if (!curveData || curveData.length === 0) {
+    canvas._chartState = null;
     ctx.fillStyle = "#94a3b8";
     ctx.font = "13px sans-serif";
     ctx.textAlign = "center";
@@ -2391,15 +2505,40 @@ function drawCumulativeRChart(canvasId, curveData) {
   const curr = cachedJournalDashboardData?.portfolio?.currency || "USD";
   const initCap = cachedJournalDashboardData?.portfolio?.initial_capital || 1000.0;
 
-  // Prepend starting point (Trade 0, Val = 0)
-  const points = [{ trade_no: 0, val: 0.0 }, ...curveData.map(c => {
-    let v = c.cumulative_r;
-    if (isMoney) v = c.cumulative_pnl;
-    else if (isPercent) v = (c.cumulative_pnl / initCap) * 100.0;
-    return { trade_no: c.trade_no, val: v };
-  })];
+  function toMetricVal(c) {
+    if (isMoney) return c.cumulative_pnl || 0;
+    if (isPercent) return ((c.cumulative_pnl || 0) / initCap) * 100.0;
+    return c.cumulative_r || 0;
+  }
 
-  const padding = { top: 25, right: 35, bottom: 35, left: 55 };
+  // Apply trade window filter while preserving cumulative baseline
+  const winLimit = journalCurveWindow === "ALL" ? curveData.length : parseInt(journalCurveWindow, 10);
+  const startIdx = Math.max(0, curveData.length - winLimit);
+  const visibleSlice = curveData.slice(startIdx);
+  const baseItem = startIdx > 0 ? curveData[startIdx - 1] : null;
+  const basePoint = baseItem
+    ? { trade_no: baseItem.trade_no, date: baseItem.date, symbol: baseItem.symbol, tradeR: baseItem.r, val: toMetricVal(baseItem) }
+    : { trade_no: 0, date: "", symbol: "", tradeR: 0, val: 0.0 };
+
+  const points = [basePoint, ...visibleSlice.map(c => ({
+    trade_no: c.trade_no,
+    date: c.date || "",
+    symbol: c.symbol || "",
+    tradeR: c.r || 0,
+    val: toMetricVal(c)
+  }))];
+
+  const lastPointVal = points[points.length - 1].val;
+  const isPositive = lastPointVal >= 0;
+  const valSign = lastPointVal >= 0 ? "+" : "";
+  let tagText = ` ${valSign}${lastPointVal.toFixed(2)} R`;
+  if (isMoney) tagText = ` ${lastPointVal >= 0 ? "+" : "-"}${formatPortMoney(Math.abs(lastPointVal), curr)}`;
+  if (isPercent) tagText = ` ${valSign}${lastPointVal.toFixed(2)}%`;
+
+  ctx.font = "bold 11px ui-monospace, monospace";
+  const tagWidth = ctx.measureText(tagText).width;
+
+  const padding = { top: 25, right: Math.max(54, Math.ceil(tagWidth) + 14), bottom: 32, left: 58 };
   const plotW = w - padding.left - padding.right;
   const plotH = h - padding.top - padding.bottom;
 
@@ -2435,14 +2574,27 @@ function drawCumulativeRChart(canvasId, curveData) {
 
   // Map Coordinates
   const coords = points.map((p, i) => {
-    const x = padding.left + (i / (points.length - 1)) * plotW;
+    const x = padding.left + (i / Math.max(points.length - 1, 1)) * plotW;
     const y = padding.top + plotH - ((p.val - minVal) / (maxVal - minVal)) * plotH;
-    return { x, y, val: p.val };
+    return { x, y, val: p.val, trade_no: p.trade_no, date: p.date, symbol: p.symbol, tradeR: p.tradeR };
   });
 
+  // Draw X-Axis Trade-Number Ticks
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  const tickCount = Math.min(5, coords.length);
+  let lastTickX = -Infinity;
+  for (let t = 0; t < tickCount; t++) {
+    const idx = tickCount === 1 ? 0 : Math.round((t * (coords.length - 1)) / (tickCount - 1));
+    const c = coords[idx];
+    if (c.x - lastTickX >= 36) {
+      ctx.fillText(`#${c.trade_no}`, c.x, padding.top + plotH + 17);
+      lastTickX = c.x;
+    }
+  }
+
   // Gradient Fill Area
-  const lastVal = coords[coords.length - 1].val;
-  const isPositive = lastVal >= 0;
   const grad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
   if (isPositive) {
     grad.addColorStop(0, "rgba(16, 185, 129, 0.25)");
@@ -2471,28 +2623,75 @@ function drawCumulativeRChart(canvasId, curveData) {
   });
   ctx.stroke();
 
-  // Draw Points
-  coords.forEach((c, idx) => {
-    if (idx === 0) return;
+  // Adaptive Point Markers (prevent overlap when trade count grows)
+  const stepX = plotW / Math.max(coords.length - 1, 1);
+  if (stepX >= 8) {
+    const radius = stepX >= 14 ? 3.5 : 2;
+    const strokeW = stepX >= 14 ? 2 : 1.5;
+    coords.forEach((c, idx) => {
+      if (idx === 0) return;
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = c.val >= 0 ? "#10b981" : "#ef4444";
+      ctx.lineWidth = strokeW;
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+  } else {
+    const lastPt = coords[coords.length - 1];
     ctx.fillStyle = "#ffffff";
-    ctx.strokeStyle = c.val >= 0 ? "#10b981" : "#ef4444";
+    ctx.strokeStyle = lastPt.val >= 0 ? "#10b981" : "#ef4444";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(c.x, c.y, 3.5, 0, Math.PI * 2);
+    ctx.arc(lastPt.x, lastPt.y, 3.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-  });
+  }
 
-  // Tag at last point
+  // Hover Crosshair & Highlighted Dot
+  const hoveredIdx = typeof canvas._hoveredIdx === "number" ? canvas._hoveredIdx : -1;
+  if (hoveredIdx >= 0 && hoveredIdx < coords.length) {
+    const hc = coords[hoveredIdx];
+    ctx.save();
+    ctx.strokeStyle = "rgba(100, 116, 139, 0.45)";
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(hc.x, padding.top);
+    ctx.lineTo(hc.x, padding.top + plotH);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = hc.val >= 0 ? "#10b981" : "#ef4444";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(hc.x, hc.y, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Tag at last point (clamped inside right padding)
   const lastC = coords[coords.length - 1];
   ctx.fillStyle = isPositive ? "#059669" : "#dc2626";
   ctx.font = "bold 11px ui-monospace, monospace";
   ctx.textAlign = "left";
-  const valSign = lastVal >= 0 ? "+" : "";
-  let tagText = ` ${valSign}${lastVal.toFixed(2)} R`;
-  if (isMoney) tagText = ` ${valSign}${formatPortMoney(Math.abs(lastVal), curr)}`;
-  if (isPercent) tagText = ` ${valSign}${lastVal.toFixed(2)}%`;
-  ctx.fillText(tagText, lastC.x + 3, lastC.y - 4);
+  ctx.fillText(tagText, lastC.x + 4, lastC.y - 4);
+
+  canvas._chartState = {
+    rawCurveData: curveData,
+    coords,
+    padding,
+    plotW,
+    plotH,
+    isR,
+    isMoney,
+    isPercent,
+    curr,
+    initCap
+  };
 }
 
 function drawMonthlyRChart(canvasId, monthlyData) {

@@ -974,13 +974,32 @@
       <!-- 3. Performance Visualizations: Cumulative R Curve & Monthly Performance -->
       <div class="grid-2col" style="margin-bottom: 20px;">
         <div class="card">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+          <div
+            style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
             <h3 style="font-size: 15px; font-weight: 800; color: var(--text-primary);">การเติบโตของผลงาน (Cumulative R
               Curve)</h3>
-            <span style="font-size: 12px; color: var(--text-muted);">Trade-by-Trade Performance</span>
+            <div
+              style="display: inline-flex; background: #f1f5f9; padding: 2px; border-radius: 7px; border: 1px solid var(--border-color); gap: 2px;">
+              <button type="button" class="btn btn-sm" id="btn-curve-50" onclick="setJournalCurveWindow('50')"
+                style="padding: 3px 10px; font-size: 11px; font-weight: 700; border-radius: 5px; background: transparent; border: none; box-shadow: none;">
+                50 ไม้ล่าสุด
+              </button>
+              <button type="button" class="btn btn-sm" id="btn-curve-100" onclick="setJournalCurveWindow('100')"
+                style="padding: 3px 10px; font-size: 11px; font-weight: 700; border-radius: 5px; background: transparent; border: none; box-shadow: none;">
+                100 ไม้ล่าสุด
+              </button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-curve-ALL"
+                onclick="setJournalCurveWindow('ALL')"
+                style="padding: 3px 10px; font-size: 11px; font-weight: 700; border-radius: 5px;">
+                ทั้งหมด
+              </button>
+            </div>
           </div>
           <div style="height: 250px; width: 100%; position: relative;">
-            <canvas id="jp-cumulative-canvas" style="width: 100%; height: 100%;"></canvas>
+            <canvas id="jp-cumulative-canvas" style="width: 100%; height: 100%; cursor: crosshair;"></canvas>
+            <div id="jp-cumulative-tooltip"
+              style="display: none; position: absolute; pointer-events: none; z-index: 20; background: rgba(15, 23, 42, 0.94); color: #f8fafc; padding: 7px 10px; border-radius: 8px; font-size: 11.5px; line-height: 1.45; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22); white-space: nowrap; border: 1px solid rgba(148, 163, 184, 0.25);">
+            </div>
           </div>
         </div>
 
