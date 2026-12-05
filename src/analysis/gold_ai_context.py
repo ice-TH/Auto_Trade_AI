@@ -322,7 +322,12 @@ def render_gold_ai_chart(
     (or M15 + M5 if bars_h1 is not provided) and save both .png and companion .json audit record.
     """
     now_bkk = datetime.now(TZ_BANGKOK)
-    root_dir = (base_screenshots_dir or settings.screenshots_dir) / "ai_trader" / now_bkk.strftime("%Y-%m-%d")
+    root_dir = (
+        (base_screenshots_dir or settings.screenshots_dir)
+        / "ai_trader"
+        / now_bkk.strftime("%Y-%m")
+        / now_bkk.strftime("%Y-%m-%d")
+    )
     root_dir.mkdir(parents=True, exist_ok=True)
 
     safe_tag = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in event_tag.upper())[:32]
@@ -512,7 +517,12 @@ def render_gold_zoom_chart(
         }
 
     now_bkk = datetime.now(TZ_BANGKOK)
-    root_dir = (base_screenshots_dir or settings.screenshots_dir) / "ai_trader" / now_bkk.strftime("%Y-%m-%d")
+    root_dir = (
+        (base_screenshots_dir or settings.screenshots_dir)
+        / "ai_trader"
+        / now_bkk.strftime("%Y-%m")
+        / now_bkk.strftime("%Y-%m-%d")
+    )
     root_dir.mkdir(parents=True, exist_ok=True)
     fname_base = f"{symbol}_ZOOM_{center_dt.strftime('%Y%m%d_%H%M')}_{tf_mode}_{now_bkk.strftime('%H-%M-%S')}"
     img_path = root_dir / f"{fname_base}.png"

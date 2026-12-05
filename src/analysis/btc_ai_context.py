@@ -1193,7 +1193,12 @@ def render_btc_ai_chart(
 ) -> Dict[str, str]:
     prof = get_btc_profile(profile)
     now_bkk = datetime.now(TZ_BANGKOK)
-    root_dir = (base_screenshots_dir or settings.screenshots_dir) / "btc_ai_trader" / now_bkk.strftime("%Y-%m-%d")
+    root_dir = (
+        (base_screenshots_dir or settings.screenshots_dir)
+        / "btc_ai_trader"
+        / now_bkk.strftime("%Y-%m")
+        / now_bkk.strftime("%Y-%m-%d")
+    )
     root_dir.mkdir(parents=True, exist_ok=True)
 
     safe_tag = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in event_tag.upper())[:32]
