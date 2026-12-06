@@ -154,13 +154,14 @@ def update_open_position_excursions(
 
 def manage_gold_positions(
     client: Optional[MT5Client] = None,
-    min_r_multiple: float = 1.0,
+    min_r_multiple: Optional[float] = None,
     db_session: Optional[Session] = None,
 ) -> Dict[str, Any]:
     """
-    Check all open XAU/USD positions and apply unified 1.0R Break-Even SL protection.
-    (Phase 4.1: Auto BE +1.0R behavior is preserved 100% unchanged; adds live MFE/MAE tracking.)
+    Check all open XAU/USD positions and apply unified Break-Even SL protection
+    (default trigger from settings.xau_be_trigger_r, e.g. 1.30R) + live MFE/MAE tracking.
     """
+    effective_min_r = float(settings.xau_be_trigger_r) if min_r_multiple is None else float(min_r_multiple)
     cli = client or mt5_client
     if cli is mt5_client and not cli.is_connected:
         conn = cli.connect()
@@ -183,8 +184,8 @@ def manage_gold_positions(
     if settings.enable_open_position_mfe_tracking:
         excursions = update_open_position_excursions(gold_positions, db_session=db_session)
 
-    # 1. Unified 1.0R R-Multiple Breakeven Engine (matches Web Dashboard behavior)
-    locked_results = cli.check_and_apply_breakeven_locks(min_r_multiple=min_r_multiple)
+    # 1. Unified R-Multiple Breakeven Engine (matches Web Dashboard behavior)
+    locked_results = cli.check_and_apply_breakeven_locks(min_r_multiple=effective_min_r)
     locked_tickets = set()
     for lr in locked_results:
         sym = str(lr.get("symbol", "")).upper()
@@ -192,7 +193,7 @@ def manage_gold_positions(
             tkt = lr["ticket"]
             locked_tickets.add(tkt)
             actions.append(
-                f"🛡️ Auto Break-Even [{lr['direction']} #{tkt}]: กำไรแตะ +{lr['r_multiple']:.2f}R (>= {min_r_multiple:.1f}R) "
+                f"🛡️ Auto Break-Even [{lr['direction']} #{tkt}]: กำไรแตะ +{lr['r_multiple']:.2f}R (>= {effective_min_r:.2f}R) "
                 f"-> ปรับ SL จาก ${lr['previous_sl']:.2f} มาบังหน้าทุนที่ ${lr['new_sl']:.2f} (Risk-Free)"
             )
 

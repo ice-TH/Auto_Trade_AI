@@ -79,21 +79,21 @@ def test_watchdog_tracks_mfe_mae_delta_only_and_preserves_auto_be(tmp_path: Path
     res2 = manage_gold_positions(client=cli, db_session=db)
     assert res2["excursions"][77001]["db_written"] is False
 
-    # Round 3: price rallies to +1.2R (3606.0) -> writes new mfe_r=1.2 AND triggers Auto BE +1.0R unchanged
-    cli.simulated_positions[0]["current_price"] = 3606.0
+    # Round 3: price rallies to +1.3R (3606.5) -> writes new mfe_r=1.3 AND triggers Auto BE (+1.25R)
+    cli.simulated_positions[0]["current_price"] = 3606.5
     res3 = manage_gold_positions(client=cli, db_session=db)
     assert res3["excursions"][77001]["db_written"] is True
-    assert res3["excursions"][77001]["mfe_r"] == pytest.approx(1.2, abs=1e-2)
+    assert res3["excursions"][77001]["mfe_r"] == pytest.approx(1.3, abs=1e-2)
     assert res3["excursions"][77001]["mae_r"] == pytest.approx(0.4, abs=1e-2)
-    # Auto BE +1.0R moved SL above entry
+    # Auto BE moved SL above entry
     assert cli.simulated_positions[0]["sl"] > 3600.0
     assert any("Break-Even" in a for a in res3["actions_taken"])
 
-    # Round 4: price pulls back to 3603.0 (+0.6R) -> mfe_r stays 1.2 (peak preserved), no DB write
+    # Round 4: price pulls back to 3603.0 (+0.6R) -> mfe_r stays 1.3 (peak preserved), no DB write
     cli.simulated_positions[0]["current_price"] = 3603.0
     res4 = manage_gold_positions(client=cli, db_session=db)
     assert res4["excursions"][77001]["db_written"] is False
-    assert res4["excursions"][77001]["mfe_r"] == pytest.approx(1.2, abs=1e-2)
+    assert res4["excursions"][77001]["mfe_r"] == pytest.approx(1.3, abs=1e-2)
     assert res4["excursions"][77001]["floating_r_multiple"] == pytest.approx(0.6, abs=1e-2)
     db.close()
 

@@ -1249,6 +1249,16 @@ def scan_gold_setup() -> Dict[str, Any]:
                     f"⚠️ ปฏิเสธ BUY: ระยะ Stop Loss กว้างเกินเกณฑ์ (${sl_distance:.2f} > ${MAX_GOLD_SL_USD:.2f}) "
                     f"เสี่ยงเกินขนาดสำหรับ Intraday Scalp รอราคาย่อตัวลึกเข้าเนื้อ Demand Zone (${nearest_demand['zone_low']:.2f} - ${nearest_demand['zone_high']:.2f})"
                 )
+            elif rr_ratio >= MIN_GOLD_RR_RATIO and not is_chasing_above_zone:
+                setup_type = "BUY_DEMAND_ZONE"
+                direction = "BUY"
+                target_entry = current_price
+                target_sl = round(raw_sl, 2)
+                best_fibo = best_fibo_buy or best_fibo
+                setup_reason = (
+                    f"ราคาทดสอบ Demand Base ({nearest_demand['pattern']}) ยืนยันด้วยแท่งปิด {trigger_tf} "
+                    f"SL ${target_sl:.2f} (ระยะ ${sl_distance:.2f}) | TP ${target_tp:.2f} (R:R {rr_ratio:.2f})"
+                )
             else:
                 setup_type = "REJECTED_POOR_RR"
                 direction = "NEUTRAL"
@@ -1399,6 +1409,16 @@ def scan_gold_setup() -> Dict[str, Any]:
                 setup_reason = (
                     f"⚠️ ปฏิเสธ SELL: ระยะ Stop Loss กว้างเกินเกณฑ์ (${sl_distance:.2f} > ${MAX_GOLD_SL_USD:.2f}) "
                     f"เสี่ยงเกินขนาดสำหรับ Intraday Scalp รอราคาเด้งทดสอบ Supply Zone (${nearest_supply['zone_low']:.2f} - ${nearest_supply['zone_high']:.2f})"
+                )
+            elif rr_ratio >= MIN_GOLD_RR_RATIO and not is_chasing_below_zone:
+                setup_type = "SELL_SUPPLY_ZONE"
+                direction = "SELL"
+                target_entry = current_price
+                target_sl = round(raw_sl, 2)
+                best_fibo = best_fibo_sell or best_fibo
+                setup_reason = (
+                    f"ราคาทดสอบ Supply Base ({nearest_supply['pattern']}) ยืนยันด้วยแท่งปิด {trigger_tf} "
+                    f"SL ${target_sl:.2f} (ระยะ ${sl_distance:.2f}) | TP ${target_tp:.2f} (R:R {rr_ratio:.2f})"
                 )
             else:
                 setup_type = "REJECTED_POOR_RR"

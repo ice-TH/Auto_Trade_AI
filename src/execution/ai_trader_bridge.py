@@ -908,14 +908,18 @@ def ai_close_position(
     return res
 
 
-def _detect_direct_m5_impulse(bars_5m: List[Any], curr_atr: float) -> Dict[str, bool]:
+def _detect_direct_m5_impulse(
+    bars_5m: List[Any],
+    curr_atr: float,
+    atr_5m: Optional[float] = None,
+) -> Dict[str, bool]:
     """
     Direct M5 violent candle check (independent of EA zone-touch status) so pending Limits
     are immediately pulled if a heavy marubozu slams toward the order between poll cycles.
     """
     if not bars_5m:
         return {"bear_knife": False, "bull_rocket": False}
-    m5_atr = max(curr_atr * 0.60, 0.80)
+    m5_atr = float(atr_5m) if (atr_5m is not None and float(atr_5m) > 0) else max(curr_atr * 0.60, 0.80)
     recent_2 = bars_5m[-2:] if len(bars_5m) >= 2 else bars_5m[-1:]
     bear_knife = False
     bull_rocket = False
@@ -963,7 +967,7 @@ def protect_ai_pending_limits(
             bars_5m = MT5DataAdapter().get_bars(symbol, TimeFrame.M5, limit=4)
         except Exception:
             bars_5m = []
-    m5_imp = _detect_direct_m5_impulse(bars_5m, curr_atr)
+    m5_imp = _detect_direct_m5_impulse(bars_5m, curr_atr, atr_5m=setup.get("atr_5m"))
 
     in_news, news_reason = is_news_blackout()
     in_roll, roll_reason = is_rollover_blackout()
@@ -1132,7 +1136,8 @@ def _check_m5_zone_proximity(
     if curr_price <= 0 or curr_atr <= 0 or not bars_5m:
         return None
 
-    m5_atr = max(curr_atr * 0.60, 0.80)
+    raw_atr_5m = setup.get("atr_5m")
+    m5_atr = float(raw_atr_5m) if (raw_atr_5m is not None and float(raw_atr_5m) > 0) else max(curr_atr * 0.60, 0.80)
     prox_band = max(2.50, 0.45 * m5_atr)
     pending_dirs = {str(o.get("direction", "")).upper() for o in (pending_orders or [])}
     m5_map = extract_fresh_m5_zones(bars_5m, curr_price, curr_atr)
@@ -1201,8 +1206,22 @@ def wait_for_trigger(
         sniper_m5 = True
         max_wait_sec = _seconds_to_next_m5_close()
 
-    init_open_tickets = {int(p["ticket"]) for p in _open_gold_positions(cli)}
+    init_open_positions = _open_gold_positions(cli)
+    init_open_tickets = {int(p["ticket"]) for p in init_open_positions}
     init_pending_tickets = {int(o["ticket"]) for o in _pending_gold_orders(cli)}
+    profit_wake_r = float(settings.xau_profit_wakeup_r or 0.0)
+    # Read-only snapshot of tickets ALREADY >= profit_wake_r at radar start (never triggers side-effect BE before loop!)
+    init_above_profit_wake: set[int] = set()
+    if profit_wake_r > 0 and init_open_positions:
+        for _p in init_open_positions:
+            _op = float(_p.get("open_price") or 0.0)
+            _sl = float(_p.get("sl") or 0.0)
+            _cp = float(_p.get("current_price") or 0.0)
+            _risk = abs(_op - _sl) if _sl > 0 else 0.0
+            if _risk > 0.10 and _op > 0 and _cp > 0:
+                _gain = (_cp - _op) if str(_p.get("direction", "")).upper() == "BUY" else (_op - _cp)
+                if (_gain / _risk) >= profit_wake_r:
+                    init_above_profit_wake.add(int(_p["ticket"]))
 
     if log_progress:
         print(
@@ -1398,6 +1417,34 @@ def wait_for_trigger(
             wake_detail = f"กราฟ M5 แกว่งแรง (${live_rng:.2f} >= 1.6x ATR) ขณะถือออเดอร์ ให้ AI ตรวจเช็กทรงกราฟ"
             break
 
+        # Wake Condition E2: Profit Milestone Wakeup (+1.25R default) for AI partial-close / trail-sl evaluation
+        if curr_open_tickets and profit_wake_r > 0 and settings.enable_post_1r_tools:
+            excursions = pos_guard.get("excursions") or {}
+            milestone_hit = None
+            for _p in live_open:
+                _tkt = int(_p["ticket"])
+                if _tkt in init_above_profit_wake:
+                    continue
+                _fl = (excursions.get(_tkt) or {}).get("floating_r_multiple")
+                if _fl is None:
+                    _op = float(_p.get("open_price") or 0.0)
+                    _sl = float(_p.get("sl") or 0.0)
+                    _cp = float(_p.get("current_price") or c_px)
+                    _risk = abs(_op - _sl) if _sl > 0 else 0.0
+                    if _risk > 0.10 and _op > 0 and _cp > 0:
+                        _gain = (_cp - _op) if str(_p.get("direction", "")).upper() == "BUY" else (_op - _cp)
+                        _fl = round(_gain / _risk, 2)
+                if _fl is not None and float(_fl) >= profit_wake_r:
+                    milestone_hit = (_tkt, float(_fl), str(_p.get("direction", "")).upper())
+                    break
+            if milestone_hit:
+                wake_reason = "PROFIT_MILESTONE_ALERT"
+                wake_detail = (
+                    f"ไม้ #{milestone_hit[0]} ({milestone_hit[2]}) กำไรแตะ +{milestone_hit[1]:.2f}R "
+                    f"(>= +{profit_wake_r:.2f}R) — ปลุก AI พิจารณา close-partial หรือ trail-sl"
+                )
+                break
+
         elapsed = time.monotonic() - start_mono
         if elapsed >= max_wait_sec:
             wake_reason = "SNIPER_M5_BAR_CHECK" if sniper_m5 else "HEARTBEAT_TIMEOUT"
@@ -1423,6 +1470,7 @@ def wait_for_trigger(
         "SNIPER_M5_BAR_CHECK",
         "LIMIT_ORDER_FILLED",
         "OPEN_POSITION_VOLATILITY_ALERT",
+        "PROFIT_MILESTONE_ALERT",
     ) or (wake_reason == "MARKET_MOMENTUM_ALERT" and momentum_spike_triggered)
     ctx_builder = context_fn or build_gold_ai_context
     ctx_kwargs: Dict[str, Any] = {

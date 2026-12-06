@@ -33,6 +33,7 @@ from src.analysis.gold_strategy import (
     MIN_GOLD_RR_RATIO,
     MIN_HEADROOM_ATR_MULT,
     MAX_ZONE_RETESTS,
+    _m5_structural_sl_buffer,
     calculate_fibonacci_retracement,
     check_fibo_confluence,
     combine_overlapping_zones,
@@ -44,6 +45,7 @@ from src.analysis.gold_ai_context import (
     _select_fibo_prioritized_zone_candidate,
     _zone_has_golden_confluence,
 )
+from src.analysis.regime import evaluate_gold_regime
 
 TZ_BKK = ZoneInfo("Asia/Bangkok")
 
@@ -366,11 +368,19 @@ def simulate_gold_limit_strategy(
     account_currency: str = "USC",
     ttl_m15_bars: int = 4,
     warmup_bars: int = 120,
+    regime_filter_mode: str = "off",
+    use_structural_moat: bool = False,
+    be_trigger_r: float = 1.0,
+    trend_max_rr: float = 2.0,
+    asian_filter: bool = False,
+    mode_label: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Run deterministic zero-look-ahead simulation across historical M15 bars (with M5 sub-bar execution).
     """
-    if strict_trend_and_fibo_anchor:
+    if mode_label:
+        mode_name = mode_label
+    elif strict_trend_and_fibo_anchor:
         mode_name = "FIBO_AND_TREND_GUARDED"
     else:
         mode_name = "FIBO_FILTERED" if require_fibo_filter else "BASELINE"
@@ -481,10 +491,10 @@ def simulate_gold_limit_strategy(
                     )
                     open_pos = None
                 else:
-                    # Check +1.0R Auto Break-Even at sub-bar close
+                    # Check Auto Break-Even at sub-bar close (configurable be_trigger_r)
                     if not open_pos["be_locked"]:
                         fav = (sb.close - entry) if d == "BUY" else (entry - (sb.close + spread))
-                        if fav >= init_risk:
+                        if fav >= (init_risk * be_trigger_r):
                             open_pos["current_sl"] = round(entry + 0.30, 2) if d == "BUY" else round(entry - 0.30, 2)
                             open_pos["be_locked"] = True
 
@@ -586,7 +596,28 @@ def simulate_gold_limit_strategy(
         snap = _build_snapshot_structure(hist_15m, hist_h1)
         curr_px = snap["curr_price"]
         atr = snap["atr"]
-        moat = max(round(min(atr * 0.18, 1.50), 2), 0.50)
+        base_moat = max(round(min(atr * 0.18, 1.50), 2), 0.50)
+
+        # Optional Regime Evaluation (closed bars only, zero look-ahead)
+        reg_label = "TRANSITION"
+        if regime_filter_mode != "off" or trend_max_rr > 2.0:
+            reg = evaluate_gold_regime(hist_15m, hist_h1)
+            reg_label = str(reg.get("regime_label") or "TRANSITION").upper()
+        if regime_filter_mode == "block_chop" and reg_label == "RANGE_CHOP":
+            continue
+
+        is_asian_hour = bkk_dt.hour in range(6, 15)
+        elite_tiers = ("GOLDEN_ZONE_CONFLUENCE", "NEARBY_GOLDEN_ZONE_SHIFT", "H1_ROLE_REVERSAL")
+        max_rr_now = trend_max_rr if reg_label == "TREND" else 2.0
+
+        if use_structural_moat and scan_ptr >= 50:
+            hist_m5 = m5_list[max(0, scan_ptr - 50): scan_ptr]
+            m5_atr_l = calculate_atr(hist_m5, 14) if len(hist_m5) >= 15 else []
+            atr_5m_v = float(m5_atr_l[-1]["value"]) if m5_atr_l else max(atr * 0.45, 0.80)
+            buy_moat = round(min(max(_m5_structural_sl_buffer(hist_m5, "BUY", atr_5m_v), base_moat), 2.80), 2)
+            sell_moat = round(min(max(_m5_structural_sl_buffer(hist_m5, "SELL", atr_5m_v), base_moat), 2.80), 2)
+        else:
+            buy_moat = sell_moat = base_moat
 
         # Skip placing right on a violent M15 impulse bar (>= 1.6x ATR)
         if (bar15.high - bar15.low) >= (atr * 1.60):
@@ -612,16 +643,21 @@ def simulate_gold_limit_strategy(
                 if headroom >= (atr * 1.0):
                     if require_fibo_filter:
                         cand = _select_fibo_prioritized_zone_candidate(
-                            nd, snap["demands"], "BUY", curr_px, atr, moat, spread, snap["fibo_buy"], opp_s
+                            nd, snap["demands"], "BUY", curr_px, atr, buy_moat, spread, snap["fibo_buy"], opp_s,
+                            max_rr_target=max_rr_now,
                         )
                         if cand and cand["entry_tier"] == "NO_FIBO_SUPPORT":
                             skipped_no_fibo += 1
                     else:
                         cand = _legacy_select_candidate(
-                            nd, snap["demands"], "BUY", curr_px, atr, moat, spread, snap["fibo_buy"], opp_s
+                            nd, snap["demands"], "BUY", curr_px, atr, buy_moat, spread, snap["fibo_buy"], opp_s
                         )
                     if cand and cand.get("passes_hard_gate"):
-                        if strict_trend_and_fibo_anchor and cand.get("clamped_to_sl_cap"):
+                        if regime_filter_mode == "filter_chop" and reg_label == "RANGE_CHOP" and cand.get("entry_tier") not in elite_tiers:
+                            cand = None
+                        elif asian_filter and is_asian_hour and cand.get("entry_tier") not in elite_tiers:
+                            cand = None
+                        elif strict_trend_and_fibo_anchor and cand.get("clamped_to_sl_cap"):
                             cand = None
                         else:
                             chosen_cand = cand
@@ -638,16 +674,21 @@ def simulate_gold_limit_strategy(
                 if headroom >= (atr * MIN_HEADROOM_ATR_MULT):
                     if require_fibo_filter:
                         cand = _select_fibo_prioritized_zone_candidate(
-                            ns, snap["supplies"], "SELL", curr_px, atr, moat, spread, snap["fibo_sell"], opp_d
+                            ns, snap["supplies"], "SELL", curr_px, atr, sell_moat, spread, snap["fibo_sell"], opp_d,
+                            max_rr_target=max_rr_now,
                         )
                         if cand and cand["entry_tier"] == "NO_FIBO_SUPPORT":
                             skipped_no_fibo += 1
                     else:
                         cand = _legacy_select_candidate(
-                            ns, snap["supplies"], "SELL", curr_px, atr, moat, spread, snap["fibo_sell"], opp_d
+                            ns, snap["supplies"], "SELL", curr_px, atr, sell_moat, spread, snap["fibo_sell"], opp_d
                         )
                     if cand and cand.get("passes_hard_gate"):
-                        if strict_trend_and_fibo_anchor and cand.get("clamped_to_sl_cap"):
+                        if regime_filter_mode == "filter_chop" and reg_label == "RANGE_CHOP" and cand.get("entry_tier") not in elite_tiers:
+                            cand = None
+                        elif asian_filter and is_asian_hour and cand.get("entry_tier") not in elite_tiers:
+                            cand = None
+                        elif strict_trend_and_fibo_anchor and cand.get("clamped_to_sl_cap"):
                             cand = None
                         else:
                             chosen_cand = cand
@@ -768,6 +809,52 @@ def run_comparison(bars_count: int = 1500) -> Dict[str, Any]:
         strict_trend_and_fibo_anchor=True,
         contract_size=contract_size,
         account_currency=acc_ccy,
+        mode_label="BEFORE_v20261202_3",
+    )
+    v2_filter_chop = simulate_gold_limit_strategy(
+        bars_15m=bars_15m,
+        bars_h1=bars_h1,
+        bars_5m=bars_5m,
+        require_fibo_filter=True,
+        strict_trend_and_fibo_anchor=True,
+        contract_size=contract_size,
+        account_currency=acc_ccy,
+        regime_filter_mode="filter_chop",
+        use_structural_moat=True,
+        be_trigger_r=1.30,
+        trend_max_rr=2.50,
+        asian_filter=True,
+        mode_label="AFTER_filter_chop_BE130",
+    )
+    v2_block_chop = simulate_gold_limit_strategy(
+        bars_15m=bars_15m,
+        bars_h1=bars_h1,
+        bars_5m=bars_5m,
+        require_fibo_filter=True,
+        strict_trend_and_fibo_anchor=True,
+        contract_size=contract_size,
+        account_currency=acc_ccy,
+        regime_filter_mode="block_chop",
+        use_structural_moat=True,
+        be_trigger_r=1.30,
+        trend_max_rr=2.50,
+        asian_filter=True,
+        mode_label="AFTER_block_chop_BE130",
+    )
+    v2_be125 = simulate_gold_limit_strategy(
+        bars_15m=bars_15m,
+        bars_h1=bars_h1,
+        bars_5m=bars_5m,
+        require_fibo_filter=True,
+        strict_trend_and_fibo_anchor=True,
+        contract_size=contract_size,
+        account_currency=acc_ccy,
+        regime_filter_mode="filter_chop",
+        use_structural_moat=True,
+        be_trigger_r=1.25,
+        trend_max_rr=2.50,
+        asian_filter=True,
+        mode_label="AFTER_filter_chop_BE125",
     )
 
     return {
@@ -782,7 +869,10 @@ def run_comparison(bars_count: int = 1500) -> Dict[str, Any]:
         "period_end_utc": end_dt,
         "baseline_no_filter": base_res,
         "fibo_382_786_filtered": fibo_res,
-        "fibo_plus_trend_guarded": fibo_trend_res,
+        "before_v20261202_3": fibo_trend_res,
+        "after_filter_chop_be130": v2_filter_chop,
+        "after_filter_chop_be125": v2_be125,
+        "after_block_chop_be130": v2_block_chop,
     }
 
 

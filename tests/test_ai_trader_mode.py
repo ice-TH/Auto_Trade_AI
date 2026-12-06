@@ -79,7 +79,7 @@ def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position()
 
     p_news, p_roll = _peaceful_bridge_guards()
     with p_news, p_roll:
-        # 1. Valid order on Cent #160219615 locks symbol=XAUUSDc and risk-based volume=0.16 (at $6 SL, 2.81% of 3420 USC)
+        # 1. Valid order on Cent #160219615 locks symbol=XAUUSDc and risk-based volume=0.11 (at $6 SL, 2.00% of 3420 USC)
         ok = validate_ai_gold_order(
             order_kind="LIMIT",
             direction="BUY",
@@ -92,7 +92,7 @@ def test_hard_risk_gate_enforces_cent_lot_sl_cap_rr_spread_and_single_position()
         )
         assert ok["valid"] is True
         assert ok["symbol"] == "XAUUSDc"
-        assert ok["locked_volume"] == 0.16
+        assert ok["locked_volume"] == 0.11
         assert ok["rr_ratio"] == 2.0
 
         # 2. Rejects SL > $8.00
@@ -335,14 +335,14 @@ def test_wait_for_trigger_proximity_wakeup_sniper_wait_and_knife_guard():
         assert res_knife["wakeup_reason"] == "LIMIT_EMERGENCY_CANCELLED"
         assert len(cli.get_pending_orders()) == 0
 
-        # 4. Break-Even +1.0R auto-locks during radar cycle while holding an open position
+        # 4. Break-Even (+1.25R) auto-locks during radar cycle while holding an open position
         cli.simulated_positions = [{
             "ticket": 77701,
             "symbol": "XAUUSDc",
             "direction": "BUY",
             "volume": 0.06,
             "open_price": 3560.00,
-            "current_price": 3565.50,  # +5.50 gain >= 1.0R ($5.00 risk)
+            "current_price": 3566.50,  # +6.50 gain >= 1.25R ($5.00 risk)
             "sl": 3555.00,
             "tp": 3572.00,
         }]
@@ -1048,3 +1048,80 @@ def test_limit_candidates_blocks_shallow_no_fibo_and_allows_trend_pullback_or_h1
     assert choch_cand["passes_hard_gate"] is False
     assert choch_cand["confirmation_policy"] == "BLOCKED_M15_CHOCH_COUNTER_TREND"
     assert ctx_choch["session_and_trend"]["trend_indicators"]["m15_structure"]["live_break"] == "CHOCH_BEAR"
+
+
+def test_v20261206_m5_counter_trend_guard_asian_filter_trend_25r_and_profit_wakeup():
+    from src.analysis.gold_ai_context import _build_limit_entry_candidates
+
+    m5_demand = {"type": "DEMAND", "pattern": "RBR", "timeframe": "5m", "zone_low": 3599.0, "zone_high": 3602.0, "zone_mid": 3600.5}
+    m5_supply = {"type": "SUPPLY", "pattern": "RBD", "timeframe": "5m", "zone_low": 3620.0, "zone_high": 3623.0, "zone_mid": 3621.5}
+    main_demand_pb = {
+        "type": "DEMAND", "pattern": "RBR", "timeframe": "15m",
+        "zone_low": 3598.0, "zone_high": 3602.0, "zone_mid": 3600.0,
+        "fibo_confluence": {"has_confluence": False, "has_ok_fibo": True, "fibo_tier": "TREND_PULLBACK", "fibo_target_level": 3600.0},
+    }
+
+    # 1. Counter-trend strong_bear blocks m5_buy_limit_zone, while bull trend allows it with TREND 2.5R TP
+    cands_bear = _build_limit_entry_candidates(
+        curr_price=3604.0, curr_atr=4.0, spread=0.20,
+        nearest_demand=main_demand_pb, nearest_supply=None,
+        fibo_buy={"fibo_500": 3600.0, "fibo_382": 3605.0, "fibo_618": 3595.0}, fibo_sell={},
+        bars_5m=[], nearest_m5_demand=m5_demand, nearest_m5_supply=m5_supply,
+        trend_indicators={"trend": "BEARISH", "h1_trend": "BEARISH"},
+        regime_label="TREND",
+    )
+    assert cands_bear["m5_buy_limit_zone"]["passes_hard_gate"] is False
+    assert "สวนเทรนด์" in cands_bear["m5_buy_limit_zone"]["gate_reason"]
+
+    cands_bull_trend = _build_limit_entry_candidates(
+        curr_price=3604.0, curr_atr=4.0, spread=0.20,
+        nearest_demand=main_demand_pb, nearest_supply=None,
+        fibo_buy={"fibo_500": 3600.0, "fibo_382": 3605.0, "fibo_618": 3595.0}, fibo_sell={},
+        bars_5m=[], nearest_m5_demand=m5_demand, nearest_m5_supply=None,
+        trend_indicators={"trend": "BULLISH", "h1_trend": "BULLISH"},
+        regime_label="TREND",
+        session_info={"liquidity_status": "HIGH"},
+    )
+    assert cands_bull_trend["m5_buy_limit_zone"]["passes_hard_gate"] is True
+    assert cands_bull_trend["buy_limit_zone"]["passes_hard_gate"] is True
+    assert cands_bull_trend["buy_limit_zone"]["rr_ratio"] >= 2.4
+
+    # 2. Asian low-liquidity session blocks shallow TREND_PULLBACK main zone, while KEEPING with-trend M5 active
+    cands_asian = _build_limit_entry_candidates(
+        curr_price=3604.0, curr_atr=4.0, spread=0.20,
+        nearest_demand=main_demand_pb, nearest_supply=None,
+        fibo_buy={"fibo_500": 3600.0, "fibo_382": 3605.0, "fibo_618": 3595.0}, fibo_sell={},
+        bars_5m=[], nearest_m5_demand=m5_demand, nearest_m5_supply=None,
+        trend_indicators={"trend": "BULLISH", "h1_trend": "BULLISH"},
+        regime_label="TRANSITION",
+        session_info={"liquidity_status": "LOW_MODERATE"},
+    )
+    assert cands_asian["buy_limit_zone"]["passes_hard_gate"] is False
+    assert cands_asian["buy_limit_zone"]["confirmation_policy"] == "BLOCKED_ASIAN_WEAK_ZONE"
+    assert cands_asian["m5_buy_limit_zone"]["passes_hard_gate"] is True
+
+    # 3. PROFIT_MILESTONE_ALERT wakes AI when open position crosses >= +1.25R during radar loop
+    cli = MT5Client()
+    cli.is_connected = False
+    cli.account_info = {"login": 160219615, "currency": "USC"}
+    cli.simulated_positions = [{
+        "ticket": 88801, "symbol": "XAUUSDc", "direction": "BUY", "volume": 0.12,
+        "open_price": 3600.0, "current_price": 3602.0, "sl": 3595.0, "tp": 3612.5,
+    }]
+    calls = {"n": 0}
+    def _moving_setup():
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            cli.simulated_positions[0]["current_price"] = 3606.50  # +1.30R >= 1.25R milestone
+        return {"mt5_symbol": "XAUUSDc", "current_price": cli.simulated_positions[0]["current_price"], "current_atr": 4.0, "live_bar_range": 1.0, "spread": 0.20, "status": "WAITING_FOR_ZONE"}
+
+    p_news, p_roll = _peaceful_bridge_guards()
+    with p_news, p_roll:
+        res_wake = wait_for_trigger(
+            poll_sec=0.01, max_wait_sec=2.0, client=cli,
+            setup_fn=_moving_setup,
+            context_fn=lambda **kw: {"chart": kw.get("include_chart")},
+            sleep_fn=lambda _: None,
+        )
+    assert res_wake["wakeup_reason"] == "PROFIT_MILESTONE_ALERT"
+    assert res_wake["context"]["chart"] is True

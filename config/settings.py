@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     btc_max_spread_usd: float = 18.0
 
     # Strategy Versioning & Telemetry (Phase 1)
-    strategy_version: str = "v20261202-3"  # Format: vYYYYMMDD-n
+    strategy_version: str = "v20261206-1"  # Format: vYYYYMMDD-n
     enable_trade_telemetry: bool = True
 
     # Risk-Based Lot Sizing Hard Gate (Phase 2)
@@ -63,15 +63,21 @@ class Settings(BaseSettings):
     xau_target_risk_pct: float = 2.00  # Adjusted from 2.81% to 2.00% for better drawdown control
     xau_max_lot: float = 0.24  # 2x legacy Cent lot (0.12); Demo remains capped at xau_demo_lot (0.01)
 
-    # Quantitative Market Regime Filter (Phase 3 — Advisory Only, unvalidated initial defaults)
+    # Quantitative Market Regime Filter (Phase 3 — Advisory; backtest proved hard chop-blocking cuts profitable Golden Zone bounces)
     enable_regime_filter: bool = True
-    regime_enforcement: str = "off"  # "off" = advisory only (never blocks orders)
+    regime_enforcement: str = "off"  # "off" | "filter_chop" | "block_chop"
     regime_trend_adx_min: float = 25.0
     regime_trend_chop_max: float = 50.0
     regime_chop_adx_max: float = 20.0
     regime_chop_index_min: float = 61.8
 
-    # Post-+1R Trade Management Telemetry & AI Tools (Phase 4 — Auto BE +1.0R unchanged, tools manual/AI-only)
+    # Limit-First Execution, Session & Exit Tuning (v20261206-1 — MT5 2000-bar Backtest Validated)
+    xau_be_trigger_r: float = 1.25           # Auto Break-Even trigger (upgraded from 1.0R; validated neutral on M15 & saves +3R/+5R M5 runners)
+    xau_profit_wakeup_r: float = 1.25        # Radar wakeup milestone while holding position for partial/trail decisions
+    xau_trend_max_rr: float = 2.50           # Allow up to 2.5R TP target during TREND regime (backtest: PF 0.75 -> 0.99)
+    xau_asian_filter_enabled: bool = True    # Require Golden Zone / H1 RR on M15/H1 zones during Asian/Off-hours (backtest: MaxDD 6.96R -> 5.00R)
+
+    # Post-+1R Trade Management Telemetry & AI Tools (Phase 4)
     enable_open_position_mfe_tracking: bool = True
     enable_post_1r_tools: bool = True
     trail_sl_min_buffer_usd: float = 0.15

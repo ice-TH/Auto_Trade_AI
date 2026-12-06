@@ -78,8 +78,8 @@ flowchart TD
 
 4. **กฎเหล็กด้านตัวเลข, `regime` และ `Hard Risk Gate`:**
    - **พิจารณาบล็อก `regime` ใน JSON Context ก่อนเลือกวิธีเข้าไม้ทุกครั้ง** (ห้ามกะค่า ADX / Choppiness / Chop จากรูปกราฟเด็ดขาด):
-     * `TREND` (`ADX_M15 >= 25` และ `CHOP < 50`): ตามเทรนด์ได้เต็มรูปแบบ
-     * `RANGE_CHOP` (`ADX_M15 < 20` หรือ `CHOP > 61.8`): ระวัง/เลือกรอขอบโซนที่ชัดเจน ไม่ไล่ราคา (โหมดปัจจุบันเป็น Advisory — ระบบไม่บล็อกออเดอร์แต่จะบันทึกเตือน)
+     * `TREND` (`ADX_M15 >= 25` และ `CHOP < 50`): ตามเทรนด์ได้เต็มรูปแบบ (อนุญาตเป้าหมาย TP สูงสุด `2.5R`)
+     * `RANGE_CHOP` (`ADX_M15 < 20` หรือ `CHOP > 61.8`): ระวัง/เลือกรอขอบโซนที่ชัดเจน ไม่ไล่ราคา (Advisory mode — ไม่บล็อก Golden Zone bounces, และโซนย่อย `m5_*` / `micro_*` มีเกราะกันสวนเทรนด์หลักแล้ว)
      * `TRANSITION`: ใช้ดุลยพินิจร่วมกับโครงสร้าง M15/H1 และ `ema15_slope_x_atr`
    - **บังคับเขียนเหตุผลเกี่ยวกับ `regime` ลงใน `--reason` (`ai_entry_reason`) ทุกไม้** เช่น `regime=TREND (ADX_M15=31.2, CHOP=42.5) ...` และส่ง `--entry-tier` / `--entry-pattern` เมื่อมีข้อมูล
    - ใช้รูปภาพกราฟเพื่อเช็กทรงโครงสร้างเสริมเท่านั้น ห้ามกะราคาหรือค่าตัวชี้วัดด้วยสายตา ต้องใช้ตัวเลขจาก JSON 100%
@@ -113,8 +113,9 @@ flowchart TD
   python -m src.execution.ai_trader_bridge cancel-limit --reason "<เหตุผล>"
   python -m src.execution.ai_trader_bridge close --ticket <ID> --reason "<เหตุผล>"
   ```
-- **กติกาการจัดการไม้หลัง `+1R` (อ่าน `floating_r_multiple`, `mfe_r`, `mae_r` จาก `portfolio_state.open_gold_positions`):**
-  - ระบบยังคง **Auto Break-Even `+1.0R` อัตโนมัติ** ไว้เหมือนเดิม (ไม่ทำ partial/trailing อัตโนมัติ)
+- **กติกาการจัดการไม้หลัง `+1.25R` (อ่าน `floating_r_multiple`, `mfe_r`, `mae_r` จาก `portfolio_state.open_gold_positions`):**
+  - ระบบทำ **Auto Break-Even ที่ `+1.25R` อัตโนมัติ** (`XAU_BE_TRIGGER_R = 1.25`) เพื่อลดการโดนไส้ Retest เตะออกเท่าทุนเร็วเกินไป
+  - เรดาร์จะปลุก AI อัตโนมัติด้วย `PROFIT_MILESTONE_ALERT` เมื่อกำไรลอยตัวแตะ `>= +1.25R` เพื่อให้ AI พิจารณา `close-partial` หรือ `trail-sl`
   - เมื่อ AI เลือกใช้ `close-partial` หรือ `trail-sl`: **ต้องอธิบายเหตุผล (`--reason`) ทุกครั้งที่ใช้**, **ห้ามขยับ SL ไปทางเสียเปรียบเด็ดขาด** (Hard Gate จะปฏิเสธทันทีหากถอย SL หรือชิดราคาปัจจุบันกว่า `Spread + $0.15`), และ `close-partial` ต้องเหลือ Lot `>= volume_min` เสมอ (หากถือ `0.01` lot บน Demo จะแบ่งปิดไม่ได้)
 
 ---

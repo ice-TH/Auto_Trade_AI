@@ -16,6 +16,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 
+# Ensure Thai glyph rendering on Windows (avoids □□□□ boxes in suptitle/annotations)
+plt.rcParams["font.sans-serif"] = ["Tahoma", "Leelawadee UI", "Segoe UI", "DejaVu Sans"]
+plt.rcParams["axes.unicode_minus"] = False
+
 from config.settings import settings
 from src.data.base import Bar, TimeFrame
 from src.data.mt5_adapter import MT5DataAdapter
@@ -25,6 +29,7 @@ from src.analysis.gold_strategy import (
     MIN_GOLD_SL_USD,
     MAX_GOLD_SL_USD,
     MIN_GOLD_RR_RATIO,
+    _m5_structural_sl_buffer,
     detect_demand_supply_zones,
     scan_gold_setup,
 )
@@ -146,6 +151,8 @@ def _draw_candlestick_panel(
     current_price: float,
     panel_title: str,
     planned_trade: Optional[Dict[str, Any]] = None,
+    intraday_high: Optional[float] = None,
+    intraday_low: Optional[float] = None,
 ) -> None:
     """Render candlesticks + Base-origin-anchored Demand/Supply rectangles + Fibo + Entry/SL/TP."""
     ax.set_facecolor("#131722")
@@ -258,9 +265,31 @@ def _draw_candlestick_panel(
             ax.axhline(float(f65), color="#fbbf24", linestyle=":", linewidth=1.0, alpha=0.75, zorder=3)
             ax.text(0.5, float(f65), f" {tag}: ${float(f65):.2f}", color="#fbbf24", fontsize=7.2, va="bottom", clip_on=True, zorder=6)
 
-    # 5. Live Price & Optional Planned Trade Lines (Entry / SL / TP)
+    # 4B. Intraday Day High / Day Low reference lines (crucial for intraday headroom)
+    if intraday_high is not None and y_min <= intraday_high <= y_max:
+        ax.axhline(intraday_high, color="#f97316", linestyle="--", linewidth=0.9, alpha=0.55, zorder=3)
+        ax.text(0.5, intraday_high, f" Day High: ${intraday_high:.2f}", color="#fb923c", fontsize=7.2, va="bottom", clip_on=True, zorder=6)
+    if intraday_low is not None and y_min <= intraday_low <= y_max:
+        ax.axhline(intraday_low, color="#38bdf8", linestyle="--", linewidth=0.9, alpha=0.55, zorder=3)
+        ax.text(0.5, intraday_low, f" Day Low: ${intraday_low:.2f}", color="#7dd3fc", fontsize=7.2, va="top", clip_on=True, zorder=6)
+
+    # 5. Live Price & Right-Axis Badge + Optional Planned Trade Lines (Entry / SL / TP)
     if current_price > 0:
-        ax.axhline(current_price, color="#e2e8f0", linestyle="-.", linewidth=0.9, alpha=0.7, zorder=5)
+        ax.axhline(current_price, color="#e2e8f0", linestyle="-.", linewidth=0.95, alpha=0.75, zorder=5)
+        if y_min <= current_price <= y_max:
+            ax.text(
+                right_ext + 0.55,
+                current_price,
+                f" ${current_price:.2f} ",
+                color="#0d1117",
+                fontsize=7.6,
+                fontweight="bold",
+                va="center",
+                ha="left",
+                bbox=dict(boxstyle="round,pad=0.18", facecolor="#f8fafc", edgecolor="#94a3b8", linewidth=0.7),
+                clip_on=False,
+                zorder=8,
+            )
 
     if planned_trade:
         ep = float(planned_trade.get("entry") or 0.0)
@@ -273,11 +302,12 @@ def _draw_candlestick_panel(
         if tp > 0:
             ax.axhline(tp, color="#10b981", linestyle="--", linewidth=1.3, label=f"TP ${tp:.2f}", zorder=6)
 
-    # X-axis BKK timestamps (avoid colliding last tick label)
+    # X-axis BKK timestamps (avoid colliding last tick label such as 03:2503:40)
     step = max(1, n // 6)
     tick_idxs = list(range(0, n, step))
+    min_last_gap = max(3, int(step * 0.72))
     if (n - 1) not in tick_idxs:
-        if tick_idxs and ((n - 1) - tick_idxs[-1]) < max(2, step // 2):
+        if tick_idxs and ((n - 1) - tick_idxs[-1]) < min_last_gap:
             tick_idxs[-1] = n - 1
         else:
             tick_idxs.append(n - 1)
@@ -316,6 +346,9 @@ def render_gold_ai_chart(
     extra_audit: Optional[Dict[str, Any]] = None,
     base_screenshots_dir: Optional[Path] = None,
     bars_h1: Optional[List[Bar]] = None,
+    regime_info: Optional[Dict[str, Any]] = None,
+    intraday_high: Optional[float] = None,
+    intraday_low: Optional[float] = None,
 ) -> Dict[str, str]:
     """
     Render H1 (140 bars) + M15 (80 bars) + M5 (40 bars) side-by-side chart with Base-anchored zones
@@ -344,14 +377,20 @@ def render_gold_ai_chart(
     fibo_buy = setup_data.get("fibo_buy") or {}
     fibo_sell = setup_data.get("fibo_sell") or {}
 
+    if intraday_high is None or intraday_low is None:
+        id_bars = bars_15m[-32:] if len(bars_15m) >= 4 else bars_5m[-40:]
+        if id_bars:
+            intraday_high = intraday_high if intraday_high is not None else round(max(b.high for b in id_bars), 2)
+            intraday_low = intraday_low if intraday_low is not None else round(min(b.low for b in id_bars), 2)
+
     if bars_h1:
         fig, (ax_h1, ax_m15, ax_m5) = plt.subplots(
-            1, 3, figsize=(21, 7.2), gridspec_kw={"width_ratios": [1.15, 1.15, 1.0], "wspace": 0.12}, facecolor="#0d1117"
+            1, 3, figsize=(22, 7.2), gridspec_kw={"width_ratios": [1.15, 1.15, 1.0], "wspace": 0.18}, facecolor="#0d1117"
         )
     else:
         ax_h1 = None
         fig, (ax_m15, ax_m5) = plt.subplots(
-            1, 2, figsize=(16, 7.2), gridspec_kw={"width_ratios": [1.25, 1.0], "wspace": 0.12}, facecolor="#0d1117"
+            1, 2, figsize=(16.5, 7.2), gridspec_kw={"width_ratios": [1.25, 1.0], "wspace": 0.18}, facecolor="#0d1117"
         )
     try:
         if ax_h1 is not None and bars_h1:
@@ -378,6 +417,8 @@ def render_gold_ai_chart(
             current_price=curr_px,
             panel_title=f"{symbol} [M15 Structure - 80 Bars] | ATR: ${setup_data.get('current_atr', 0):.2f}",
             planned_trade=planned_trade,
+            intraday_high=intraday_high,
+            intraday_low=intraday_low,
         )
         _draw_candlestick_panel(
             ax=ax_m5,
@@ -390,11 +431,21 @@ def render_gold_ai_chart(
             current_price=curr_px,
             panel_title=f"{symbol} [M5 Sniper - 40 Bars] | Last: ${curr_px:.2f} | BKK {now_bkk.strftime('%H:%M:%S')}",
             planned_trade=planned_trade,
+            intraday_high=intraday_high,
+            intraday_low=intraday_low,
         )
+        reg_tag = ""
+        if isinstance(regime_info, dict) and regime_info.get("regime_label"):
+            reg_tag = (
+                f"  |  Regime: {regime_info['regime_label']}"
+                f" (ADX={regime_info.get('adx_m15')}, CHOP={regime_info.get('chop_m15')})"
+            )
+        sess_liq = (setup_data.get("session_info") or {}).get("liquidity_status")
+        sess_tag = f"  |  Session: {sess_liq}" if sess_liq else ""
         fig.suptitle(
-            f"AI TRADER VISUAL AUDIT — {symbol} ({safe_tag})  |  Note: {ai_note or 'Structure & Chop Inspection'}",
+            f"AI TRADER VISUAL AUDIT — {symbol} ({safe_tag}){reg_tag}{sess_tag}  |  Note: {ai_note or 'Structure & Chop Inspection'}",
             color="#f1f5f9",
-            fontsize=11.5,
+            fontsize=11.0,
             fontweight="bold",
             y=0.98,
         )
@@ -618,12 +669,16 @@ def render_gold_zoom_chart(
     return payload
 
 
-def _evaluate_approach_momentum(bars_5m: List[Bar], curr_atr: float) -> Dict[str, Any]:
+def _evaluate_approach_momentum(
+    bars_5m: List[Bar],
+    curr_atr: float,
+    atr_5m: Optional[float] = None,
+) -> Dict[str, Any]:
     """
     Evaluate real-time M5 approach velocity so AI Trader knows immediately whether it is
     SAFE_TO_LIMIT (normal pullback/base) vs FAST_IMPULSE_WAIT (falling knife / rocket surge).
     """
-    m5_atr = max(curr_atr * 0.60, 0.80)
+    m5_atr = float(atr_5m) if (atr_5m is not None and float(atr_5m) > 0) else max(curr_atr * 0.60, 0.80)
     if not bars_5m:
         return {
             "buy_side_status": "SAFE_TO_LIMIT",
@@ -804,6 +859,7 @@ def _evaluate_zone_limit_candidate(
     opp_zone: Optional[Dict[str, Any]],
     entry_tier: str,
     shifted_from_nearest: bool,
+    max_rr_target: float = 2.0,
 ) -> Dict[str, Any]:
     """Compute a Hard-Risk-Gate-evaluated Limit candidate for a Demand (BUY) or Supply (SELL) zone."""
     zl, zh = float(zone["zone_low"]), float(zone["zone_high"])
@@ -857,9 +913,9 @@ def _evaluate_zone_limit_candidate(
         tp_cap = (
             round(float(opp_zone["zone_low"]) - min(safe_atr * 0.25, 1.50), 2)
             if opp_zone and float(opp_zone["zone_low"]) > entry
-            else round(entry + sl_dist * 2.2, 2)
+            else round(entry + sl_dist * max(max_rr_target, 2.2), 2)
         )
-        tp = round(min(entry + max(sl_dist * 2.0, 3.0), tp_cap), 2)
+        tp = round(min(entry + max(sl_dist * max_rr_target, 3.0), tp_cap), 2)
         rr = round((tp - entry) / sl_dist, 2) if sl_dist > 0 else 0.0
         side_valid = bool(curr_price <= 0 or entry < curr_price)
         return {
@@ -901,11 +957,11 @@ def _evaluate_zone_limit_candidate(
     if clamped_to_sl_cap:
         gate_reason = "โซนกว้างเกินเพดาน SL $8.00 (จุดเข้าถูกบีบหลุดแนว Fibo — ให้รอ micro_sell_limit บนฐาน M5 แทน)"
     tp_cap = (
-        round(float(opp_zone["zone_high"]) + min(safe_atr * 0.25, 1.50), 2)
+        round(float(opp_zone["zone_high"]) + min(safe_atr * 0.25, 1.50) + max(spread, 0.0), 2)
         if opp_zone and float(opp_zone["zone_high"]) < entry
-        else round(entry - sl_dist * 2.2, 2)
+        else round(entry - sl_dist * max(max_rr_target, 2.2), 2)
     )
-    tp = round(max(entry - max(sl_dist * 2.0, 3.0), tp_cap), 2)
+    tp = round(max(entry - max(sl_dist * max_rr_target, 3.0), tp_cap), 2)
     rr = round((entry - tp) / sl_dist, 2) if sl_dist > 0 else 0.0
     side_valid = bool(curr_price <= 0 or entry > curr_price)
     return {
@@ -948,6 +1004,7 @@ def _select_fibo_prioritized_zone_candidate(
     spread: float,
     fibo_data: Optional[Dict[str, Any]],
     opp_zone: Optional[Dict[str, Any]],
+    max_rr_target: float = 2.0,
 ) -> Optional[Dict[str, Any]]:
     """
     4-Tier Fibo-Guarded Limit-First selection:
@@ -971,6 +1028,7 @@ def _select_fibo_prioritized_zone_candidate(
             opp_zone=opp_zone,
             entry_tier="GOLDEN_ZONE_CONFLUENCE",
             shifted_from_nearest=False,
+            max_rr_target=max_rr_target,
         )
 
     max_shift_dist = max(1.50 * safe_atr, 10.0)
@@ -1014,6 +1072,7 @@ def _select_fibo_prioritized_zone_candidate(
             opp_zone=opp_zone,
             entry_tier="NEARBY_GOLDEN_ZONE_SHIFT",
             shifted_from_nearest=True,
+            max_rr_target=max_rr_target,
         )
         if cand["passes_hard_gate"]:
             return cand
@@ -1032,6 +1091,7 @@ def _select_fibo_prioritized_zone_candidate(
             opp_zone=opp_zone,
             entry_tier=tier_name,
             shifted_from_nearest=False,
+            max_rr_target=max_rr_target,
         )
 
     nearby_pullback.sort(key=lambda item: item[0])
@@ -1047,6 +1107,7 @@ def _select_fibo_prioritized_zone_candidate(
             opp_zone=opp_zone,
             entry_tier="H1_ROLE_REVERSAL" if pb_tag == "H1_ROLE_REVERSAL" else "NEARBY_PULLBACK_FIBO_SHIFT",
             shifted_from_nearest=True,
+            max_rr_target=max_rr_target,
         )
         if cand["passes_hard_gate"]:
             return cand
@@ -1062,6 +1123,7 @@ def _select_fibo_prioritized_zone_candidate(
         opp_zone=opp_zone,
         entry_tier="NO_FIBO_SUPPORT",
         shifted_from_nearest=False,
+        max_rr_target=max_rr_target,
     )
 
 
@@ -1079,6 +1141,9 @@ def _build_limit_entry_candidates(
     demand_zones: Optional[List[Dict[str, Any]]] = None,
     supply_zones: Optional[List[Dict[str, Any]]] = None,
     trend_indicators: Optional[Dict[str, Any]] = None,
+    atr_5m: Optional[float] = None,
+    regime_label: Optional[str] = None,
+    session_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Pre-calculate Hard-Risk-Gate-compliant Limit prices inside Demand/Supply zones
@@ -1096,8 +1161,27 @@ def _build_limit_entry_candidates(
         "last_closed_m5_retrace_50": None,
     }
     safe_atr = max(curr_atr, 1.0)
-    moat = min(max(safe_atr * 0.18, 0.80), 1.80)
-    micro_moat = min(max(safe_atr * 0.14, 0.80), 1.50)
+    safe_atr_5m = float(atr_5m) if (atr_5m is not None and float(atr_5m) > 0) else max(safe_atr * 0.45, 0.80)
+    base_moat = min(max(safe_atr * 0.18, 0.80), 1.80)
+    base_micro_moat = min(max(safe_atr * 0.14, 0.80), 1.50)
+
+    if bars_5m and len(bars_5m) >= 10:
+        # Backtest validated: keep M15/H1 zone moat compact (base_moat) so TP stays reachable,
+        # and apply gentle wick-aware structural buffer ONLY on tight M5/Micro sub-zones.
+        buy_moat = sell_moat = base_moat
+        micro_buy_moat = round(min(max(_m5_structural_sl_buffer(bars_5m, "BUY", safe_atr_5m) * 0.85, base_micro_moat), 2.00), 2)
+        micro_sell_moat = round(min(max(_m5_structural_sl_buffer(bars_5m, "SELL", safe_atr_5m) * 0.85, base_micro_moat), 2.00), 2)
+    else:
+        buy_moat = sell_moat = base_moat
+        micro_buy_moat = micro_sell_moat = base_micro_moat
+
+    reg_up = str(regime_label or "").upper()
+    enf_mode = str(settings.regime_enforcement or "off").lower()
+    is_chop = (reg_up == "RANGE_CHOP")
+    max_rr_target = float(settings.xau_trend_max_rr) if reg_up == "TREND" else 2.0
+    sess_liq = str((session_info or {}).get("liquidity_status", "")).upper()
+    is_asian_low_liq = bool(settings.xau_asian_filter_enabled and sess_liq in ("LOW_MODERATE", "OFF_HOURS"))
+    elite_tiers = ("GOLDEN_ZONE_CONFLUENCE", "NEARBY_GOLDEN_ZONE_SHIFT", "H1_ROLE_REVERSAL")
 
     ti = trend_indicators or {}
     m15_tr = str(ti.get("trend", "NEUTRAL")).upper()
@@ -1116,19 +1200,32 @@ def _build_limit_entry_candidates(
             direction="BUY",
             curr_price=curr_price,
             safe_atr=safe_atr,
-            moat=moat,
+            moat=buy_moat,
             spread=spread,
             fibo_data=fibo_buy,
             opp_zone=nearest_supply,
+            max_rr_target=max_rr_target,
         )
         if buy_cand and strong_bear:
             buy_cand["passes_hard_gate"] = False
-            buy_cand["gate_reason"] = "ห้ามวาง Blind Buy Limit สวนเทรนด์หลักขาลง (H1+M15 BEARISH) — ต้องรอแท่งกลับตัวเท่านั้น"
+            buy_cand["gate_reason"] = "ห้ามวาง Blind Buy Limit สวนเทรนด์หลักขาลง (H1+M15 BEARISH)"
             buy_cand["confirmation_policy"] = "BLOCKED_COUNTER_TREND_BLIND_LIMIT"
         elif buy_cand and m15_choch_bear:
             buy_cand["passes_hard_gate"] = False
-            buy_cand["gate_reason"] = "ห้ามวาง Blind Buy Limit: M15 เพิ่งปิดแท่งเสียโครงสร้างขาขึ้น (CHoCH Bearish หลุด Swing Low ล่าสุด) — ต้องรอแท่งยืนยันการกลับตัวเท่านั้น"
+            buy_cand["gate_reason"] = "ห้ามวาง Blind Buy Limit: M15 เพิ่งปิดแท่งเสียโครงสร้างขาขึ้น (CHoCH Bearish หลุด Swing Low ล่าสุด)"
             buy_cand["confirmation_policy"] = "BLOCKED_M15_CHOCH_COUNTER_TREND"
+        elif buy_cand and is_chop and enf_mode == "block_chop":
+            buy_cand["passes_hard_gate"] = False
+            buy_cand["gate_reason"] = "บล็อก Buy Limit ช่วงตลาด RANGE_CHOP (regime_enforcement=block_chop)"
+            buy_cand["confirmation_policy"] = "BLOCKED_RANGE_CHOP"
+        elif buy_cand and is_chop and enf_mode == "filter_chop" and buy_cand.get("entry_tier") not in elite_tiers:
+            buy_cand["passes_hard_gate"] = False
+            buy_cand["gate_reason"] = "ช่วง RANGE_CHOP อนุญาตวาง Zone Buy Limit เฉพาะขอบ Golden Zone หรือ H1 Role Reversal เท่านั้น"
+            buy_cand["confirmation_policy"] = "BLOCKED_RANGE_CHOP_WEAK_ZONE"
+        elif buy_cand and is_asian_low_liq and buy_cand.get("entry_tier") not in elite_tiers:
+            buy_cand["passes_hard_gate"] = False
+            buy_cand["gate_reason"] = "ช่วงตลาดเอเชียสภาพคล่องต่ำ อนุญาตวาง Zone Buy Limit เฉพาะ Golden Zone หรือ H1 Role Reversal เท่านั้น"
+            buy_cand["confirmation_policy"] = "BLOCKED_ASIAN_WEAK_ZONE"
         out["buy_limit_zone"] = buy_cand
         entry = buy_cand["entry"]
 
@@ -1140,7 +1237,7 @@ def _build_limit_entry_candidates(
             local_low = min(b.low for b in recent_m5)
             # Only valid if local M5 base formed near or inside the demand zone and below current price
             if (zl - 1.50) <= local_low < (curr_price - 0.40):
-                m_sl = round(local_low - micro_moat, 2)
+                m_sl = round(local_low - micro_buy_moat, 2)
                 m_max_entry = round(m_sl + MAX_GOLD_SL_USD - 0.05, 2)
                 # Target a shallow 35-45% pullback toward local_low so we get filled without missing the bounce
                 ideal_pullback = round(local_low + (curr_price - local_low) * 0.55, 2)
@@ -1150,10 +1247,22 @@ def _build_limit_entry_candidates(
                 m_tp_cap = (
                     round(float(nearest_supply["zone_low"]) - min(safe_atr * 0.25, 1.50), 2)
                     if nearest_supply and float(nearest_supply["zone_low"]) > m_entry
-                    else round(m_entry + max(m_sl_dist * 2.0, 4.0), 2)
+                    else round(m_entry + max(m_sl_dist * max_rr_target, 4.0), 2)
                 )
-                m_tp = round(min(m_entry + max(m_sl_dist * 2.0, 3.0), m_tp_cap), 2)
+                m_tp = round(min(m_entry + max(m_sl_dist * max_rr_target, 3.0), m_tp_cap), 2)
                 m_rr = round((m_tp - m_entry) / m_sl_dist, 2) if m_sl_dist > 0 else 0.0
+                m_gate_ok = bool(
+                    (m_entry < curr_price)
+                    and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
+                    and (m_rr >= MIN_GOLD_RR_RATIO)
+                )
+                m_reason = "OK"
+                if strong_bear or m15_choch_bear:
+                    m_gate_ok = False
+                    m_reason = "ห้ามวาง Micro Buy Limit สวนเทรนด์หลักขาลง / M15 CHoCH Bearish"
+                elif is_chop and enf_mode == "block_chop":
+                    m_gate_ok = False
+                    m_reason = "บล็อก Micro Buy Limit ช่วง RANGE_CHOP (block_chop)"
                 out["micro_buy_limit"] = {
                     "anchor_m5_low": round(local_low, 2),
                     "entry": m_entry,
@@ -1162,12 +1271,9 @@ def _build_limit_entry_candidates(
                     "sl_distance_usd": m_sl_dist,
                     "rr_ratio": m_rr,
                     "below_current_price": bool(m_entry < curr_price),
-                    "passes_hard_gate": bool(
-                        (m_entry < curr_price)
-                        and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
-                        and (m_rr >= MIN_GOLD_RR_RATIO)
-                    ),
-                    "note": f"ดักย่อฐาน M5 ในโซนกว้าง (SL ใต้ Low ย่อย ${local_low:.2f})",
+                    "passes_hard_gate": m_gate_ok,
+                    "gate_reason": m_reason,
+                    "note": f"ดักย่อฐาน M5 ในโซนกว้าง (SL ใต้ Low ย่อย ${local_low:.2f}, Moat ${micro_buy_moat:.2f})",
                 }
 
     if nearest_supply:
@@ -1178,20 +1284,33 @@ def _build_limit_entry_candidates(
             direction="SELL",
             curr_price=curr_price,
             safe_atr=safe_atr,
-            moat=moat,
+            moat=sell_moat,
             spread=spread,
             fibo_data=fibo_sell,
             opp_zone=nearest_demand,
+            max_rr_target=max_rr_target,
         )
         out["sell_limit_zone"] = sell_cand
         if sell_cand and strong_bull:
             sell_cand["passes_hard_gate"] = False
-            sell_cand["gate_reason"] = "ห้ามวาง Blind Sell Limit สวนเทรนด์หลักขาขึ้น (H1+M15 BULLISH) — ต้องรอแท่งกลับตัวเท่านั้น"
+            sell_cand["gate_reason"] = "ห้ามวาง Blind Sell Limit สวนเทรนด์หลักขาขึ้น (H1+M15 BULLISH)"
             sell_cand["confirmation_policy"] = "BLOCKED_COUNTER_TREND_BLIND_LIMIT"
         elif sell_cand and m15_choch_bull:
             sell_cand["passes_hard_gate"] = False
-            sell_cand["gate_reason"] = "ห้ามวาง Blind Sell Limit: M15 เพิ่งปิดแท่งเสียโครงสร้างขาลง (CHoCH Bullish ทะลุ Swing High ล่าสุด) — ต้องรอแท่งยืนยันการกลับตัวเท่านั้น"
+            sell_cand["gate_reason"] = "ห้ามวาง Blind Sell Limit: M15 เพิ่งปิดแท่งเสียโครงสร้างขาลง (CHoCH Bullish ทะลุ Swing High ล่าสุด)"
             sell_cand["confirmation_policy"] = "BLOCKED_M15_CHOCH_COUNTER_TREND"
+        elif sell_cand and is_chop and enf_mode == "block_chop":
+            sell_cand["passes_hard_gate"] = False
+            sell_cand["gate_reason"] = "บล็อก Sell Limit ช่วงตลาด RANGE_CHOP (regime_enforcement=block_chop)"
+            sell_cand["confirmation_policy"] = "BLOCKED_RANGE_CHOP"
+        elif sell_cand and is_chop and enf_mode == "filter_chop" and sell_cand.get("entry_tier") not in elite_tiers:
+            sell_cand["passes_hard_gate"] = False
+            sell_cand["gate_reason"] = "ช่วง RANGE_CHOP อนุญาตวาง Zone Sell Limit เฉพาะขอบ Golden Zone หรือ H1 Role Reversal เท่านั้น"
+            sell_cand["confirmation_policy"] = "BLOCKED_RANGE_CHOP_WEAK_ZONE"
+        elif sell_cand and is_asian_low_liq and sell_cand.get("entry_tier") not in elite_tiers:
+            sell_cand["passes_hard_gate"] = False
+            sell_cand["gate_reason"] = "ช่วงตลาดเอเชียสภาพคล่องต่ำ อนุญาตวาง Zone Sell Limit เฉพาะ Golden Zone หรือ H1 Role Reversal เท่านั้น"
+            sell_cand["confirmation_policy"] = "BLOCKED_ASIAN_WEAK_ZONE"
         entry = sell_cand["entry"]
 
         # Micro-Structure Sell Limit for Wide Supply Zones
@@ -1201,19 +1320,31 @@ def _build_limit_entry_candidates(
             recent_m5 = bars_5m[-8:] if len(bars_5m) >= 3 else bars_5m
             local_high = max(b.high for b in recent_m5)
             if (curr_price + 0.40) < local_high <= (zh + 1.50):
-                m_sl = round(local_high + micro_moat + max(spread, 0.0), 2)
+                m_sl = round(local_high + micro_sell_moat + max(spread, 0.0), 2)
                 m_min_entry = round(m_sl - MAX_GOLD_SL_USD + 0.05, 2)
                 ideal_retest = round(local_high - (local_high - curr_price) * 0.55, 2)
                 min_above_curr = round(curr_price + max(spread + 0.25, 0.50), 2)
                 m_entry = round(max(ideal_retest, m_min_entry, min_above_curr, zl - 1.00), 2)
                 m_sl_dist = round(m_sl - m_entry, 2)
                 m_tp_cap = (
-                    round(float(nearest_demand["zone_high"]) + min(safe_atr * 0.25, 1.50), 2)
+                    round(float(nearest_demand["zone_high"]) + min(safe_atr * 0.25, 1.50) + max(spread, 0.0), 2)
                     if nearest_demand and float(nearest_demand["zone_high"]) < m_entry
-                    else round(m_entry - max(m_sl_dist * 2.0, 4.0), 2)
+                    else round(m_entry - max(m_sl_dist * max_rr_target, 4.0), 2)
                 )
-                m_tp = round(max(m_entry - max(m_sl_dist * 2.0, 3.0), m_tp_cap), 2)
+                m_tp = round(max(m_entry - max(m_sl_dist * max_rr_target, 3.0), m_tp_cap), 2)
                 m_rr = round((m_entry - m_tp) / m_sl_dist, 2) if m_sl_dist > 0 else 0.0
+                m_gate_ok = bool(
+                    (m_entry > curr_price)
+                    and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
+                    and (m_rr >= MIN_GOLD_RR_RATIO)
+                )
+                m_reason = "OK"
+                if strong_bull or m15_choch_bull:
+                    m_gate_ok = False
+                    m_reason = "ห้ามวาง Micro Sell Limit สวนเทรนด์หลักขาขึ้น / M15 CHoCH Bullish"
+                elif is_chop and enf_mode == "block_chop":
+                    m_gate_ok = False
+                    m_reason = "บล็อก Micro Sell Limit ช่วง RANGE_CHOP (block_chop)"
                 out["micro_sell_limit"] = {
                     "anchor_m5_high": round(local_high, 2),
                     "entry": m_entry,
@@ -1222,17 +1353,14 @@ def _build_limit_entry_candidates(
                     "sl_distance_usd": m_sl_dist,
                     "rr_ratio": m_rr,
                     "above_current_price": bool(m_entry > curr_price),
-                    "passes_hard_gate": bool(
-                        (m_entry > curr_price)
-                        and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
-                        and (m_rr >= MIN_GOLD_RR_RATIO)
-                    ),
-                    "note": f"ดักเด้งต้านย่อย M5 ในโซนกว้าง (SL เหนือ High ย่อย ${local_high:.2f})",
+                    "passes_hard_gate": m_gate_ok,
+                    "gate_reason": m_reason,
+                    "note": f"ดักเด้งต้านย่อย M5 ในโซนกว้าง (SL เหนือ High ย่อย ${local_high:.2f}, Moat ${micro_sell_moat:.2f})",
                 }
 
     if nearest_m5_demand:
         zl, zh = float(nearest_m5_demand["zone_low"]), float(nearest_m5_demand["zone_high"])
-        sl = round(zl - micro_moat, 2)
+        sl = round(zl - micro_buy_moat, 2)
         max_safe_entry = round(sl + MAX_GOLD_SL_USD - 0.05, 2)
         max_below_curr = round(curr_price - max(spread + 0.20, 0.40), 2) if curr_price > 0 else zh
         raw_entry = round(zl + (zh - zl) * 0.50, 2)  # zone mid (backtest: PF 1.52 vs 1.28 at 70%)
@@ -1245,10 +1373,23 @@ def _build_limit_entry_candidates(
         tp_cap = (
             round(min(opp_supplies) - min(safe_atr * 0.20, 1.20), 2)
             if opp_supplies
-            else round(entry + max(sl_dist * 2.0, 4.0), 2)
+            else round(entry + max(sl_dist * max_rr_target, 4.0), 2)
         )
-        tp = round(min(entry + max(sl_dist * 2.0, 3.0), tp_cap), 2)
+        tp = round(min(entry + max(sl_dist * max_rr_target, 3.0), tp_cap), 2)
         rr = round((tp - entry) / sl_dist, 2) if sl_dist > 0 else 0.0
+        m5_gate_ok = bool(
+            (curr_price <= 0 or entry < curr_price)
+            and (MIN_GOLD_SL_USD <= sl_dist <= MAX_GOLD_SL_USD)
+            and (rr >= MIN_GOLD_RR_RATIO)
+            and (entry > sl)
+        )
+        m5_reason = "OK"
+        if strong_bear or m15_choch_bear:
+            m5_gate_ok = False
+            m5_reason = "ห้ามวาง M5 Buy Limit สวนเทรนด์หลักขาลง / M15 CHoCH Bearish"
+        elif is_chop and enf_mode == "block_chop":
+            m5_gate_ok = False
+            m5_reason = "บล็อก M5 Buy Limit ช่วง RANGE_CHOP (block_chop)"
         out["m5_buy_limit_zone"] = {
             "pattern": nearest_m5_demand.get("pattern"),
             "zone_low": zl,
@@ -1259,17 +1400,13 @@ def _build_limit_entry_candidates(
             "sl_distance_usd": sl_dist,
             "rr_ratio": rr,
             "below_current_price": bool(curr_price <= 0 or entry < curr_price),
-            "passes_hard_gate": bool(
-                (curr_price <= 0 or entry < curr_price)
-                and (MIN_GOLD_SL_USD <= sl_dist <= MAX_GOLD_SL_USD)
-                and (rr >= MIN_GOLD_RR_RATIO)
-                and (entry > sl)
-            ),
+            "passes_hard_gate": m5_gate_ok,
+            "gate_reason": m5_reason,
         }
 
     if nearest_m5_supply:
         zl, zh = float(nearest_m5_supply["zone_low"]), float(nearest_m5_supply["zone_high"])
-        sl = round(zh + micro_moat + max(spread, 0.0), 2)
+        sl = round(zh + micro_sell_moat + max(spread, 0.0), 2)
         min_safe_entry = round(sl - MAX_GOLD_SL_USD + 0.05, 2)
         min_above_curr = round(curr_price + max(spread + 0.20, 0.40), 2) if curr_price > 0 else zl
         raw_entry = round(zh - (zh - zl) * 0.50, 2)  # zone mid (backtest: PF 1.52 vs 1.28 at 70%)
@@ -1280,12 +1417,25 @@ def _build_limit_entry_candidates(
             if d and float(d["zone_high"]) < entry
         ]
         tp_cap = (
-            round(max(opp_demands) + min(safe_atr * 0.20, 1.20), 2)
+            round(max(opp_demands) + min(safe_atr * 0.20, 1.20) + max(spread, 0.0), 2)
             if opp_demands
-            else round(entry - max(sl_dist * 2.0, 4.0), 2)
+            else round(entry - max(sl_dist * max_rr_target, 4.0), 2)
         )
-        tp = round(max(entry - max(sl_dist * 2.0, 3.0), tp_cap), 2)
+        tp = round(max(entry - max(sl_dist * max_rr_target, 3.0), tp_cap), 2)
         rr = round((entry - tp) / sl_dist, 2) if sl_dist > 0 else 0.0
+        m5_gate_ok = bool(
+            (curr_price <= 0 or entry > curr_price)
+            and (MIN_GOLD_SL_USD <= sl_dist <= MAX_GOLD_SL_USD)
+            and (rr >= MIN_GOLD_RR_RATIO)
+            and (entry < sl)
+        )
+        m5_reason = "OK"
+        if strong_bull or m15_choch_bull:
+            m5_gate_ok = False
+            m5_reason = "ห้ามวาง M5 Sell Limit สวนเทรนด์หลักขาขึ้น / M15 CHoCH Bullish"
+        elif is_chop and enf_mode == "block_chop":
+            m5_gate_ok = False
+            m5_reason = "บล็อก M5 Sell Limit ช่วง RANGE_CHOP (block_chop)"
         out["m5_sell_limit_zone"] = {
             "pattern": nearest_m5_supply.get("pattern"),
             "zone_low": zl,
@@ -1296,12 +1446,8 @@ def _build_limit_entry_candidates(
             "sl_distance_usd": sl_dist,
             "rr_ratio": rr,
             "above_current_price": bool(curr_price <= 0 or entry > curr_price),
-            "passes_hard_gate": bool(
-                (curr_price <= 0 or entry > curr_price)
-                and (MIN_GOLD_SL_USD <= sl_dist <= MAX_GOLD_SL_USD)
-                and (rr >= MIN_GOLD_RR_RATIO)
-                and (entry < sl)
-            ),
+            "passes_hard_gate": m5_gate_ok,
+            "gate_reason": m5_reason,
         }
 
     confirmed_m5 = [b for b in bars_5m if b.is_confirmed]
@@ -1421,6 +1567,12 @@ def build_gold_ai_context(
         if any(k in str(o.get("symbol", "")).upper() for k in ("XAU", "GOLD"))
     ]
 
+    regime_block = (
+        evaluate_gold_regime(bars_15m, bars_h1)
+        if settings.enable_regime_filter
+        else {"enabled": False, "enforcement": settings.regime_enforcement}
+    )
+
     chart_artifacts = None
     if include_chart:
         chart_artifacts = render_gold_ai_chart(
@@ -1433,16 +1585,18 @@ def build_gold_ai_context(
             ai_note=note,
             base_screenshots_dir=base_screenshots_dir,
             bars_h1=bars_h1,
+            regime_info=regime_block,
+            intraday_high=day_high,
+            intraday_low=day_low,
         )
 
     login = cli.account_info.get("login") if cli.account_info else setup.get("target_account", settings.mt5_demo_login)
     locked_lot = settings.xau_cent_lot if (settings.mt5_cent_login > 0 and login == settings.mt5_cent_login) else settings.xau_demo_lot
-
-    regime_block = (
-        evaluate_gold_regime(bars_15m, bars_h1)
-        if settings.enable_regime_filter
-        else {"enabled": False, "enforcement": settings.regime_enforcement}
-    )
+    atr_5m_val = setup.get("atr_5m")
+    if (atr_5m_val is None or float(atr_5m_val) <= 0) and len(bars_5m) >= 15:
+        _a5 = calculate_atr(bars_5m, period=14)
+        if _a5:
+            atr_5m_val = float(_a5[-1]["value"])
 
     return {
         "mode": "AI_TRADER_RAW_CONTEXT",
@@ -1493,7 +1647,7 @@ def build_gold_ai_context(
             "fibo_major": setup.get("major_fibo"),
             "fibo_history_swings": setup.get("fibo_history", []),
             "double_confluence_active": setup.get("double_confluence_active", False),
-            "approach_momentum": _evaluate_approach_momentum(bars_5m, curr_atr),
+            "approach_momentum": _evaluate_approach_momentum(bars_5m, curr_atr, atr_5m=atr_5m_val),
             "limit_entry_candidates": _build_limit_entry_candidates(
                 curr_price=curr_price,
                 curr_atr=curr_atr,
@@ -1508,6 +1662,9 @@ def build_gold_ai_context(
                 demand_zones=demands,
                 supply_zones=supplies,
                 trend_indicators=setup.get("trend_indicators"),
+                atr_5m=atr_5m_val,
+                regime_label=regime_block.get("regime_label"),
+                session_info=setup.get("session_info"),
             ),
             "ea_advisory_reference": {
                 "ea_status": setup.get("status"),
