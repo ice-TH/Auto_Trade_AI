@@ -176,7 +176,7 @@ def classify_regime_label(
         return None
     if adx_m15 >= trend_adx_min and chop_m15 < trend_chop_max:
         return "TREND"
-    if adx_m15 < chop_adx_max or chop_m15 > chop_index_min:
+    if chop_m15 > chop_index_min or (adx_m15 < chop_adx_max and chop_m15 >= trend_chop_max):
         return "RANGE_CHOP"
     return "TRANSITION"
 

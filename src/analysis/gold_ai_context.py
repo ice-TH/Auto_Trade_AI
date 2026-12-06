@@ -153,6 +153,7 @@ def _draw_candlestick_panel(
     planned_trade: Optional[Dict[str, Any]] = None,
     intraday_high: Optional[float] = None,
     intraday_low: Optional[float] = None,
+    sideway_box: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Render candlesticks + Base-origin-anchored Demand/Supply rectangles + Fibo + Entry/SL/TP."""
     ax.set_facecolor("#131722")
@@ -272,6 +273,42 @@ def _draw_candlestick_panel(
     if intraday_low is not None and y_min <= intraday_low <= y_max:
         ax.axhline(intraday_low, color="#38bdf8", linestyle="--", linewidth=0.9, alpha=0.55, zorder=3)
         ax.text(0.5, intraday_low, f" Day Low: ${intraday_low:.2f}", color="#7dd3fc", fontsize=7.2, va="top", clip_on=True, zorder=6)
+
+    # 4C. Visual Sideway / RANGE_CHOP box over the 14-bar M15 regime window
+    if isinstance(sideway_box, dict):
+        sw_l = float(sideway_box["low"])
+        sw_h = float(sideway_box["high"])
+        sx = max(-0.5, float(sideway_box["start_idx"]) - 0.5)
+        ex = min(right_ext, float(sideway_box["end_idx"]) + 0.5)
+        if ex > sx and sw_h >= y_min and sw_l <= y_max:
+            ax.add_patch(
+                patches.Rectangle(
+                    (sx, sw_l),
+                    ex - sx,
+                    max(sw_h - sw_l, 0.10),
+                    linewidth=1.3,
+                    linestyle="--",
+                    edgecolor="#f59e0b",
+                    facecolor="#f59e0b",
+                    alpha=0.07,
+                    clip_on=True,
+                    zorder=1,
+                )
+            )
+            sw_lbl = str(sideway_box.get("label") or f"SIDEWAY [{sw_l:.1f}-{sw_h:.1f}]")
+            ax.text(
+                ex - 0.3,
+                min(sw_h, y_max - 0.3),
+                sw_lbl,
+                color="#fbbf24",
+                fontsize=7.6,
+                fontweight="bold",
+                va="bottom",
+                ha="right",
+                bbox=dict(boxstyle="round,pad=0.15", facecolor="#1e222d", edgecolor="#f59e0b", alpha=0.85, linewidth=0.8),
+                clip_on=True,
+                zorder=7,
+            )
 
     # 5. Live Price & Right-Axis Badge + Optional Planned Trade Lines (Entry / SL / TP)
     if current_price > 0:
@@ -406,9 +443,45 @@ def render_gold_ai_chart(
                 panel_title=f"{symbol} [H1 Macro - {min(len(bars_h1), 140)} Bars (~6d)]",
                 planned_trade=planned_trade,
             )
+        m15_panel_bars = bars_15m[-80:]
+        m15_sideway_box: Optional[Dict[str, Any]] = None
+        if isinstance(regime_info, dict) and regime_info.get("regime_label") == "RANGE_CHOP" and m15_panel_bars:
+            sr_box = regime_info.get("sideway_range")
+            if isinstance(sr_box, dict) and sr_box.get("range_low") is not None and sr_box.get("range_high") is not None:
+                sw_low = float(sr_box["range_low"])
+                sw_high = float(sr_box["range_high"])
+                start_dt = _parse_iso_utc(sr_box.get("start_time"))
+                start_idx = max(0, len(m15_panel_bars) - 16)
+                if start_dt is not None:
+                    for i, b in enumerate(m15_panel_bars):
+                        bt = b.open_time if b.open_time.tzinfo else b.open_time.replace(tzinfo=timezone.utc)
+                        if bt >= start_dt:
+                            start_idx = i
+                            break
+                pos_txt = f" ({sr_box['position_pct']:.0f}%)" if sr_box.get("position_pct") is not None else ""
+                m15_sideway_box = {
+                    "start_idx": start_idx,
+                    "end_idx": len(m15_panel_bars) - 1,
+                    "low": sw_low,
+                    "high": sw_high,
+                    "label": f"SIDEWAY S/R [{sw_low:.1f}-{sw_high:.1f}]{pos_txt}",
+                }
+            else:
+                closed_idxs = [i for i, b in enumerate(m15_panel_bars) if getattr(b, "is_confirmed", True)]
+                win_idxs = closed_idxs[-14:] if closed_idxs else list(range(max(0, len(m15_panel_bars) - 14), len(m15_panel_bars)))
+                if win_idxs:
+                    sw_low = min(float(m15_panel_bars[i].low) for i in win_idxs)
+                    sw_high = max(float(m15_panel_bars[i].high) for i in win_idxs)
+                    m15_sideway_box = {
+                        "start_idx": win_idxs[0],
+                        "end_idx": len(m15_panel_bars) - 1,
+                        "low": sw_low,
+                        "high": sw_high,
+                        "label": f"SIDEWAY 14b [{sw_low:.1f}-{sw_high:.1f}]",
+                    }
         _draw_candlestick_panel(
             ax=ax_m15,
-            bars=bars_15m[-80:],
+            bars=m15_panel_bars,
             all_bars_for_ma=bars_15m,
             demands=demands,
             supplies=supplies,
@@ -419,6 +492,7 @@ def render_gold_ai_chart(
             planned_trade=planned_trade,
             intraday_high=intraday_high,
             intraday_low=intraday_low,
+            sideway_box=m15_sideway_box,
         )
         _draw_candlestick_panel(
             ax=ax_m5,

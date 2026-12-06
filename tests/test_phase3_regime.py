@@ -178,6 +178,8 @@ def test_regime_classification_labels():
     assert classify_regime_label(18.0, 52.0) == "RANGE_CHOP"
     assert classify_regime_label(28.0, 65.0) == "RANGE_CHOP"
     assert classify_regime_label(22.0, 55.0) == "TRANSITION"
+    # Breakout with lagging ADX (<20) but low CHOP (<50) must be TRANSITION, not RANGE_CHOP
+    assert classify_regime_label(19.14, 37.66) == "TRANSITION"
 
 
 def test_build_gold_ai_context_includes_regime_block():
@@ -288,3 +290,40 @@ def test_advisory_mode_never_blocks_range_chop_and_logs_warning(tmp_path: Path, 
     assert len(lines) == 2
     assert lines[0]["regime"]["regime_label"] == "RANGE_CHOP"
     assert lines[0]["regime"]["chop_m15"] == 68.4
+
+
+def test_detect_sideway_range_fractal_sr():
+    from datetime import datetime, timedelta, timezone
+    from src.analysis.regime import detect_sideway_range
+
+    # Build oscillating M15 bars bouncing cleanly between 3640 and 3655
+    t0 = datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc)
+    wave = [3647, 3650, 3653, 3655, 3652, 3648, 3643, 3640, 3644, 3649, 3654, 3651]
+    bars = []
+    for i in range(48):
+        mid = wave[i % len(wave)]
+        ot = t0 + timedelta(minutes=15 * i)
+        bars.append(
+            Bar(
+                symbol="XAUUSDc",
+                timeframe=TimeFrame.M15,
+                open_time=ot,
+                close_time=ot + timedelta(minutes=15),
+                open=float(mid - 0.5),
+                high=float(mid + 1.5),
+                low=float(mid - 1.5),
+                close=float(mid),
+                volume=100.0,
+                is_confirmed=True,
+                status=DataStatus.LIVE,
+                session=SessionType.REGULAR,
+            )
+        )
+
+    box = detect_sideway_range(bars)
+    assert box is not None
+    assert box["source"] == "FRACTAL_SR"
+    assert box["range_low"] <= 3642.0
+    assert box["range_high"] >= 3653.0
+    assert 0.0 <= box["position_pct"] <= 100.0
+    assert box["inside_ratio"] >= 0.75

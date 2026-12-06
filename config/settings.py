@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     btc_max_spread_usd: float = 18.0
 
     # Strategy Versioning & Telemetry (Phase 1)
-    strategy_version: str = "v20261206-1"  # Format: vYYYYMMDD-n
+    strategy_version: str = "v20261207-1"  # Format: vYYYYMMDD-n
     enable_trade_telemetry: bool = True
 
     # Risk-Based Lot Sizing Hard Gate (Phase 2)
