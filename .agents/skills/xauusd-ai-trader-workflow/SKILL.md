@@ -1,13 +1,38 @@
 ---
 name: xauusd-ai-trader-workflow
-description: โหมดที่ 2 (AI Trader Mode) สำหรับทองคำ XAU/USD — กลยุทธ์ Limit-First ดักโซนทันทีเมื่อไม่ลงแรง รองรับทั้งโซน M15/H1, Micro-Limit และโซนย่อย M5 กลางกรอบกว้าง พร้อม Smart Event-Driven Radar & โหมดประหยัด Token
-version: 1.3.0
+description: โหมดที่ 2 (AI Trader Mode) สำหรับทองคำ XAU/USD — มี Step 0 Pre-flight ตรวจความพร้อม/ตั้งค่าเครื่องใหม่อัตโนมัติ และกลยุทธ์ Limit-First ดักโซนทันทีเมื่อไม่ลงแรง รองรับทั้งโซน M15/H1, Micro-Limit และโซนย่อย M5 กลางกรอบกว้าง พร้อม Smart Event-Driven Radar & โหมดประหยัด Token
 ---
 
 # XAU/USD Autonomous AI Trader Workflow (Mode 2 — Limit-First Immediate Execution & Pre-Fill Radar)
 
 > **ข้อควรระวังก่อนเริ่มใช้งาน (ห้ามเปิดชนกับ `gold-loop` เดิม):**
 > ระบบนี้ทำงานแยกอิสระจากโหมดที่ 1 (`gold-loop` / `gold-strategy`) 100% หากก่อนหน้านี้เปิด `gold-loop` ทิ้งไว้ใน Background ให้สั่งหยุด `gold-loop` ก่อนเริ่มโหมด AI Trader เพื่อไม่ให้ทั้งสองระบบแย่งกันวางหรือยกเลิก Limit
+
+---
+
+## Step 0: Pre-flight Check (ตรวจความพร้อมก่อนเริ่ม — ถ้าพร้อมแล้วจะผ่านทันทีใน 1 คำสั่ง)
+
+1. **เลือก Python ที่ใช้รัน:** ถ้ามี `.venv\Scripts\python.exe` ให้ใช้ตัวนั้นแทน `python` ในทุกคำสั่งของโหมดนี้ มิฉะนั้นใช้ `python`
+2. **รันคำสั่งตรวจความพร้อม:**
+   ```powershell
+   python -m src.execution.ai_trader_settings_cli preflight --asset XAU
+   ```
+3. **ตีความผลลัพธ์:**
+   - **ถ้าคำสั่ง Error (`ModuleNotFoundError` / `ImportError`) หรือ `missing_packages` ไม่ว่าง:**
+     - หากเครื่องยังไม่มี `python` เลย ให้แจ้งวิธีติดตั้ง Python 3.10+ แล้วหยุดรอ
+     - หากขาดแพ็กเกจ ให้ **ถามยืนยันผู้ใช้ 1 ครั้ง** ว่าจะให้สร้าง `.venv` และติดตั้ง `requirements.txt` (`python -m venv .venv` แล้ว `.venv\Scripts\python.exe -m pip install -r requirements.txt`) หรือไม่ เมื่อยืนยันแล้วให้ติดตั้งและรัน `preflight` ซ้ำอีกครั้ง
+   - **ถ้า `"ready": true`:** ข้ามไป **ส่วนที่ 0 / ส่วนที่ 1** และเริ่มรัน `context` ได้เลยทันทีโดยไม่ต้องถามอะไรเพิ่ม
+   - **ถ้า `"ready": false`:** แก้ไขตามรายการใน `issues` ก่อนเข้าเทรด:
+     - `MT5_NOT_CONNECTED` / `MT5_ALGO_TRADING_DISABLED`: แจ้งผู้ใช้ให้เปิดโปรแกรม MetaTrader 5, ล็อกอินพอร์ต, และเปิดปุ่ม **Algo Trading** แล้วรอผู้ใช้ยืนยันเพื่อรัน `preflight` ซ้ำ
+     - `ENV_MISSING` / `CENT_ACCOUNT_NOT_WHITELISTED` / `MT5_LOGIN_MISMATCH` / `EXECUTION_DISABLED`: แสดงข้อมูลบัญชี MT5 สดที่ตรวจพบ (`login`, `server`, `currency`, `balance`, `is_demo`) แล้วถามยืนยันสั้นๆ กับผู้ใช้:
+       1. ใช้บัญชี MT5 นี้ในการเทรดใช่ไหม และเป็นบัญชี **Demo** หรือ **Cent/Real**?
+       2. ยืนยันขนาด Lot / `% Risk` (เช่น Demo `0.01`, Cent `XAU_TARGET_RISK_PCT=2.00`, `XAU_MAX_LOT=0.24`, `XAU_CENT_SYMBOL=XAUUSDc`)
+       3. ต้องการเปิดใช้งานส่งคำสั่งเทรดจริง (`EXECUTION_ENABLED=true`, `TRADING_MODE=DEMO` หรือ `LIVE`) เลยหรือไม่?
+       - เมื่อผู้ใช้ตอบแล้ว ให้บันทึก `.env` ด้วยคำสั่ง:
+         ```powershell
+         python -m src.execution.ai_trader_settings_cli set --pair TRADING_MODE=<DEMO|LIVE> --pair EXECUTION_ENABLED=true --pair ...
+         ```
+         (หากเป็น Cent ให้ตั้ง `MT5_CENT_LOGIN=<login>` และ `XAU_CENT_SYMBOL=<symbol>` ด้วย) แล้วรัน `preflight` ซ้ำจนได้ `"ready": true` ก่อนเริ่มเทรดต่อทันที
 
 ---
 
@@ -74,16 +99,17 @@ flowchart TD
    - **เปิดดูรูปกราฟ (`read_file` จาก `chart_artifacts.image_path`) และค้นเว็บข่าว (`search_web`) เฉพาะเมื่อ:**
      1. ราคาจ่อโซนเตรียมเข้าไม้ / เรดาร์ปลุก `LIMIT_APPROACHING` หรือ `ZONE_PROXIMITY` เพื่อสกรีนดง Sideway/Chop และข่าวด่วนก่อนรับไม้
      2. แท่ง M5 กระชากแรงผิดปกติ (`range_x_atr >= 1.5` หรือ `max_recent_m5_range_x_atr >= 1.5`)
+     3. *(เสริมเฉพาะจุด)* เมื่อดูภาพ `H1` ใน `--chart` แล้วพบโซนสำคัญย้อนหลังไกลที่หลุดกรอบ `M15` ปัจจุบัน (เกิน 20 ชม.) ให้ใช้คำสั่ง `zoom-zone` ซูมดู `M15/M5` ของจุดนั้นเพื่อหาขอบ Base ที่คมที่สุดก่อนวาง `place-limit` (ใช้เฉพาะตอนต้องวาง/ปรับไม้จริง ไม่ใช้พร่ำเพรื่อ)
    - **รูปแบบการตอบกลับ:** สรุปสั้นกระชับที่สุด **ไม่เกิน 3–4 บรรทัดต่อรอบ** (ราคา & สภาวะ, สถานะพอร์ต/Limit, การตัดสินใจ, สถานะเรดาร์)
 
 4. **กฎเหล็กด้านตัวเลข, `regime` และ `Hard Risk Gate`:**
    - **พิจารณาบล็อก `regime` ใน JSON Context ก่อนเลือกวิธีเข้าไม้ทุกครั้ง** (ห้ามกะค่า ADX / Choppiness / Chop จากรูปกราฟเด็ดขาด):
-     * `TREND` (`ADX_M15 >= 25` และ `CHOP < 50`): ตามเทรนด์ได้เต็มรูปแบบ (อนุญาตเป้าหมาย TP สูงสุด `2.5R`)
-     * `RANGE_CHOP` (`ADX_M15 < 20` หรือ `CHOP > 61.8`): ระวัง/เลือกรอขอบโซนที่ชัดเจน ไม่ไล่ราคา (Advisory mode — ไม่บล็อก Golden Zone bounces, และโซนย่อย `m5_*` / `micro_*` มีเกราะกันสวนเทรนด์หลักแล้ว)
+     * `TREND` (`ADX_M15 >= 25` และ `CHOP < 50`): ตามเทรนด์ได้เต็มรูปแบบ
+     * `RANGE_CHOP` (`ADX_M15 < 20` หรือ `CHOP > 61.8`): ระวัง/เลือกรอขอบโซนที่ชัดเจน ไม่ไล่ราคา (โหมดปัจจุบันเป็น Advisory — ระบบไม่บล็อกออเดอร์แต่จะบันทึกเตือน)
      * `TRANSITION`: ใช้ดุลยพินิจร่วมกับโครงสร้าง M15/H1 และ `ema15_slope_x_atr`
    - **บังคับเขียนเหตุผลเกี่ยวกับ `regime` ลงใน `--reason` (`ai_entry_reason`) ทุกไม้** เช่น `regime=TREND (ADX_M15=31.2, CHOP=42.5) ...` และส่ง `--entry-tier` / `--entry-pattern` เมื่อมีข้อมูล
    - ใช้รูปภาพกราฟเพื่อเช็กทรงโครงสร้างเสริมเท่านั้น ห้ามกะราคาหรือค่าตัวชี้วัดด้วยสายตา ต้องใช้ตัวเลขจาก JSON 100%
-   - พอร์ต Cent `#160219615` คำนวณ Lot อัตโนมัติจาก `% ความเสี่ยง` (`XAU_TARGET_RISK_PCT`, เพดาน `XAU_MAX_LOT`) ส่วน Demo คงเพดาน `0.01` Lot, สูงสุด `1` ไม้, `Hard SL $2.00–$8.00 USD`, `R:R >= 1.50`, และบล็อกทันทีเมื่อ `Spread > $0.40` หรือติด `News / Rollover Blackout`
+   - พอร์ต Cent (ที่กำหนดใน `MT5_CENT_LOGIN`) คำนวณ Lot อัตโนมัติจาก `% ความเสี่ยง` (`XAU_TARGET_RISK_PCT`, เพดาน `XAU_MAX_LOT`) ส่วน Demo คงเพดาน `XAU_DEMO_LOT` (`0.01` Lot), สูงสุด `1` ไม้, `Hard SL $2.00–$8.00 USD`, `R:R >= 1.50`, และบล็อกทันทีเมื่อ `Spread > $0.40` หรือติด `News / Rollover Blackout`
 
 ---
 
@@ -93,9 +119,13 @@ flowchart TD
   ```powershell
   python -m src.execution.ai_trader_bridge context
   ```
-- **ดึงข้อมูลพร้อมวาดกราฟโซน Base (เฉพาะจังหวะจ่อโซน/เช็ก Chop):**
+- **ดึงข้อมูลพร้อมวาดกราฟ 3 จอ (H1 140 แท่ง + M15 80 แท่ง + M5 40 แท่ง — เฉพาะจังหวะจ่อโซน/เช็ก Chop):**
   ```powershell
   python -m src.execution.ai_trader_bridge context --chart --note "Inspect zone before limit fill"
+  ```
+- **ซูมดูโซนย้อนหลังไกลจาก H1 บน M15/M5 (ใช้เฉพาะเมื่อเจอจุดสำคัญบน H1 ที่หลุดกรอบ M15 ปัจจุบัน):**
+  ```powershell
+  python -m src.execution.ai_trader_bridge zoom-zone --at "YYYY-MM-DD HH:MM" --tf BOTH --bars 60 --price <FOCUS_PRICE> --reason "<เหตุผล>"
   ```
 - **วางคำสั่ง Pending Limit ดักต้นทุนคม (ท่าหลักบังคับใช้เมื่อ `SAFE_TO_LIMIT`):**
   ```powershell
@@ -113,9 +143,8 @@ flowchart TD
   python -m src.execution.ai_trader_bridge cancel-limit --reason "<เหตุผล>"
   python -m src.execution.ai_trader_bridge close --ticket <ID> --reason "<เหตุผล>"
   ```
-- **กติกาการจัดการไม้หลัง `+1.25R` (อ่าน `floating_r_multiple`, `mfe_r`, `mae_r` จาก `portfolio_state.open_gold_positions`):**
-  - ระบบทำ **Auto Break-Even ที่ `+1.25R` อัตโนมัติ** (`XAU_BE_TRIGGER_R = 1.25`) เพื่อลดการโดนไส้ Retest เตะออกเท่าทุนเร็วเกินไป
-  - เรดาร์จะปลุก AI อัตโนมัติด้วย `PROFIT_MILESTONE_ALERT` เมื่อกำไรลอยตัวแตะ `>= +1.25R` เพื่อให้ AI พิจารณา `close-partial` หรือ `trail-sl`
+- **กติกาการจัดการไม้หลัง `+1R` (อ่าน `floating_r_multiple`, `mfe_r`, `mae_r` จาก `portfolio_state.open_gold_positions`):**
+  - ระบบยังคง **Auto Break-Even** อัตโนมัติไว้ตาม `XAU_BE_TRIGGER_R` (ไม่ทำ partial/trailing อัตโนมัติ)
   - เมื่อ AI เลือกใช้ `close-partial` หรือ `trail-sl`: **ต้องอธิบายเหตุผล (`--reason`) ทุกครั้งที่ใช้**, **ห้ามขยับ SL ไปทางเสียเปรียบเด็ดขาด** (Hard Gate จะปฏิเสธทันทีหากถอย SL หรือชิดราคาปัจจุบันกว่า `Spread + $0.15`), และ `close-partial` ต้องเหลือ Lot `>= volume_min` เสมอ (หากถือ `0.01` lot บน Demo จะแบ่งปิดไม่ได้)
 
 ---

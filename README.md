@@ -4,6 +4,20 @@
 
 ---
 
+## Quick Start (สำหรับผู้ที่โหลดจาก GitHub เพื่อรันด้วย Antigravity AI)
+
+ไม่ต้องตั้งค่าไฟล์เองให้ยุ่งยาก — ทำตาม **3 ขั้นตอน** นี้ได้เลย:
+
+1. **เตรียมเครื่อง (Windows):** ติดตั้ง [Python 3.10+](https://www.python.org/downloads/) และโปรแกรม **MetaTrader 5 (เช่น Exness)** จากนั้นเปิด MT5 ล็อกอินพอร์ตที่ต้องการใช้งาน (Demo หรือ Cent) และกดเปิดปุ่ม **Algo Trading**
+2. **เปิดโปรเจกต์ใน Antigravity:** Clone/Download โปรเจกต์นี้แล้วเปิดโฟลเดอร์ `Auto_Trade` ใน Antigravity
+3. **พิมพ์คำสั่งในแชท Antigravity:**
+   - เริ่มรัน AI Trader ทองคำ: **`/xauusd-ai-trader-workflow`**
+   - *(หรือ BTC: **`/btcusd-ai-trader-workflow`**, โหมด Full Auto Loop: **`/xauusd-m5-execution-workflow`**)*
+   - **รอบแรก:** ตัว Skill มี `Step 0 Pre-flight` ตรวจความพร้อมอัตโนมัติ — ถ้ายังขาดแพ็กเกจ Python หรือยังไม่มี `.env` ตัว Antigravity จะขออนุญาตติดตั้งให้และถามตั้งค่าบัญชี/Lot/โหมดเทรดแบบโต้ตอบจนเสร็จ แล้วเริ่มเทรดต่อให้ทันที
+   - **รอบถัดไป:** เมื่อตั้งค่าครบแล้ว พิมพ์ `/xauusd-ai-trader-workflow` ก็จะรันเทรดได้เลยโดยไม่ถามซ้ำ (หากต้องการปรับค่าภายหลัง พิมพ์ `/setting-ai-trader`)
+
+---
+
 ## สรุปสถานะระบบล่าสุด (Current Capabilities & Enhancements)
 
 | หมวดหมู่ | รายละเอียดความสามารถ | สถานะ |
@@ -11,9 +25,9 @@
 | **สินทรัพย์ที่รองรับ** | • หุ้นสหรัฐฯ 7 ตัว (AAPL, MSFT, NVDA, AMZN, GOOGL, META, TSLA)<br>• โหมดทดลองเล่น **BTCUSDm (Bitcoin)** กรอบ 1m Fast Scalper<br>• โหมดวิเคราะห์และเทรดกลยุทธ์ **XAUUSDm / XAUUSDc (Gold)** Price Action Multi-TF Demand/Supply + Multi-Swing ZigZag Fibonacci | ✅ พร้อมใช้งานครบ |
 | **Feed เริ่มต้น (Default Feed)** | ปรับให้เชื่อมต่อสดกับ **Exness MT5 (Live Feed)** เป็นค่าเริ่มต้นทันทีที่เปิดเว็บ พร้อมดึง Balance จริงจากพอร์ตอัตโนมัติ (รองรับทั้ง USD บัญชี Demo และ USC บัญชี Real Cent) | ✅ อัปเดตล่าสุด |
 | **Real-Time Polling** | แท็บ *MT5 Orders & Positions* อัปเดตราคา, Floating P/L, Balance และ Margin สดทุก 3 วินาทีอัตโนมัติ | ✅ พร้อมใช้งาน |
-| **กลยุทธ์ทองคำ XAU/USD (Gold Strategy)** | • **Multi-TF Base Structure:** ตรวจจับ Base สะสมจริง (DBR, RBR, RBD, DBD) บน M15 และ H1 (*ห้ามใช้ Order Block/OB เด็ดขาด*)<br>• **Multi-Swing ZigZag Fibonacci (PineScript V3):** ตรวจจับ Swing ด้วย ZigZag Pivot (`pivot_legs=8`, `min_deviation_pct=0.8%`) แยก Major และ Minor Swing พร้อมวิเคราะห์ Golden Zone 0.618 - 0.650 (OTE) - 0.786 และจุด Double Confluence<br>• **Dynamic Downside Headroom Guard:** ป้องกันการ Sell ใส่แนวรับหรือ Low of Day หากระยะห่าง < 1.5x ATR (`REJECTED_NEAR_SUPPORT_HEADROOM`)<br>• **Decoupled Limit / Pullback Entry:** หากราคาเด้งห่างฐานเกิน $0.4\times\text{ATR}$ หรืออยู่ในช่วงตลาดเอเชีย สลับเป็น Buy/Sell Limit ดักย่อที่ Fibo 65% OTE ทันที ไม่ไล่ราคาที่ยอดเด้ง<br>• **Automatic Breakeven Engine:** ตรวจสอบตำแหน่งเปิดสดทุก 3 วินาที เลื่อน SL มาล็อกหน้าทุน (`Entry + Spread + 0.10`) ทันทีเมื่อกำไรลอยตัว $\ge +1.0\times R$ การันตี Free Trade<br>• **Tight Base Boundaries:** บีบกรอบ Base กว้างสูงสุดไม่เกิน $1.5\times \text{ATR}$ (`clamp_zone_size`) ไม่ตีกล่องบวม<br>• **Zone Fusion:** รวมโซน M15 และ H1 ที่ทับซ้อนเป็น High Confluence Zone เดียว (`combine_overlapping_zones`)<br>• **Broken Zone Lifespan:** ตัดจบโซนทันทีที่ถูกทำลาย ไม่ลากยืดข้ามมาผ่ากราฟปัจจุบัน<br>• **Limit-Only Execution & Danger Guard:** ใช้ **Limit Order** ดักย่อ/ดักเด้งที่ Fibo 65% OTE หรือขอบโซนเท่านั้น (ปิด Market Order เพื่อลด Slippage และไม่ไล่ราคา) พร้อมกันแท่งเทียนอันตราย (`REJECTED_FALLING_KNIFE` / `REJECTED_ROCKET_SURGE`)<br>• **Session Overlap:** ดักจังหวะทองช่วง **London × New York Overlap (20:00 - 23:00 น. BKK)**<br>• **Hard SL Cap:** จำกัดระยะ SL ไม่เกิน $6.00 USD พร้อม Moat Buffer และห้ามถือข้ามวัน (No Overnight) | ✅ ผ่านเกณฑ์ทดสอบ 100% |
+| **กลยุทธ์ทองคำ XAU/USD (Gold Strategy)** | • **Multi-TF Base Structure:** ตรวจจับ Base สะสมจริง (DBR, RBR, RBD, DBD) บน M15 และ H1 (*ห้ามใช้ Order Block/OB เด็ดขาด*)<br>• **Multi-Swing ZigZag Fibonacci (PineScript V3):** ตรวจจับ Swing ด้วย ZigZag Pivot (`pivot_legs=8`, `min_deviation_pct=0.8%`) แยก Major และ Minor Swing พร้อมวิเคราะห์ Golden Zone 0.618 - 0.650 (OTE) - 0.786 และจุด Double Confluence<br>• **Dynamic Downside Headroom Guard:** ป้องกันการ Sell ใส่แนวรับหรือ Low of Day หากระยะห่าง < 1.5x ATR (`REJECTED_NEAR_SUPPORT_HEADROOM`)<br>• **Limit-First Execution (`v20261206-1`):** วาง Limit ดักโซนทันทีเมื่อ `SAFE_TO_LIMIT` (รองรับโซนหลัก M15/H1, `micro_*` และโซนย่อย M5 ที่มีเกราะกันสวนเทรนด์) พร้อมคัดโซนหลักช่วงเอเชีย (`XAU_ASIAN_FILTER_ENABLED`) และเปิด TP ถึง `2.5R` ช่วง `TREND`<br>• **Automatic Breakeven Engine & Profit Wakeup:** ตรวจสอบตำแหน่งเปิดสด เลื่อน SL มาล็อกหน้าทุน (`Entry + Spread + 0.10`) อัตโนมัติเมื่อกำไรลอยตัว $\ge +1.25\times R$ (`XAU_BE_TRIGGER_R`) พร้อมปลุก AI (`PROFIT_MILESTONE_ALERT`) เพื่อแบ่งปิด/Trailing SL<br>• **Tight Base Boundaries & Zone Fusion:** บีบกรอบ Base กว้างสูงสุดไม่เกิน $1.5\times \text{ATR}$ (`clamp_zone_size`) และรวมโซน M15/H1 ที่ทับซ้อน (`combine_overlapping_zones`)<br>• **Broken Zone Lifespan:** ตัดจบโซนทันทีที่ถูกทำลาย ไม่ลากยืดข้ามมาผ่ากราฟปัจจุบัน<br>• **Session Overlap & Hard SL Cap:** ดักจังหวะช่วง **London × New York Overlap**, จำกัดระยะ SL `$2.00–$8.00 USD`, `R:R >= 1.50` และห้ามถือข้ามวัน | ✅ อัปเดต `v20261206-1` |
 | **โครงข่ายความจำ 3 ชั้น (3-Tier AI Memory)** | • SQLite `trade_history` (Tier 1)<br>• แฟ้มกรณีศึกษาถอดบทเรียน `memory/cases/` (Tier 2)<br>• **Modular Playbook System:** แยกคู่มือเฉพาะสินทรัพย์ใน `memory/playbooks/` (`xauusd_gold.md`, `us_equities.md`) บันทึกกฎ [XAU-RULE-10], [XAU-RULE-16], [XAU-RULE-18], [XAU-RULE-19], [XAU-RULE-20], และ [XAU-RULE-21] สถาปัตยกรรม Breakeven & Anti-Chasing แล้วคอมไพล์รวมศูนย์สู่ `memory/playbook.md` (Tier 3) | ✅ อัปเกรดแบบโมดูลาร์ |
-| **ระบบความปลอดภัยเข้มงวด** | • ล็อกการส่งคำสั่ง BTC / XAU ไว้เฉพาะพอร์ต Demo `#434552387` และ พอร์ต Real Cent `#160219615` (`XAUUSDc` เท่านั้น)<br>• **Risk-Based Lot Sizing Hard Gate (Mode 2):** คำนวณ Lot อัตโนมัติจาก `% ความเสี่ยง` เทียบกับระยะ SL จริงและ `symbol_info` จาก MT5 (`XAU_TARGET_RISK_PCT=2.00%`, เพดาน Cent `0.24` Lot, Demo คงเพดาน `0.01` Lot)<br>• **Single-Position Rule:** 1 สินทรัพย์ต่อ 1 ออเดอร์ ห้ามเปิดไม้ซ้อน และห้าม Hedging (Buy ชน Sell) เด็ดขาด<br>• **Live Spread Guard:** ระงับคำสั่งทันทีหากสเปรดทองคำ $> 0.40 \text{ USD}$ (Mode 2)<br>• บังคับใส่ Hard Stop Loss (`$2.00–$8.00`) ทุกไม้ และ `R:R >= 1.50` เสมอ | ✅ รัดกุม 100% |
+| **ระบบความปลอดภัยเข้มงวด** | • ล็อกการส่งคำสั่ง BTC / XAU ตามพอร์ต Demo ที่เชื่อมต่อ และอนุญาตพอร์ต Real Cent เฉพาะเลขที่กำหนดใน `MT5_CENT_LOGIN` (`XAUUSDc` เท่านั้น)<br>• **Risk-Based Lot Sizing Hard Gate (Mode 2):** คำนวณ Lot อัตโนมัติจาก `% ความเสี่ยง` เทียบกับระยะ SL จริงและ `symbol_info` จาก MT5 (`XAU_TARGET_RISK_PCT=2.00%`, เพดาน Cent `0.24` Lot, Demo คงเพดาน `0.01` Lot)<br>• **Single-Position Rule:** 1 สินทรัพย์ต่อ 1 ออเดอร์ ห้ามเปิดไม้ซ้อน และห้าม Hedging (Buy ชน Sell) เด็ดขาด<br>• **Live Spread Guard:** ระงับคำสั่งทันทีหากสเปรดทองคำ $> 0.40 \text{ USD}$ (Mode 2)<br>• บังคับใส่ Hard Stop Loss (`$2.00–$8.00`) ทุกไม้ และ `R:R >= 1.50` เสมอ | ✅ รัดกุม 100% |
 | **การคำนวณ TP/SL เชิงรุก** | • **Front-Running TP:** ร่นระยะ TP ลงมาดักหน้าขอบแนวต้านเพื่อชิงทำกำไรก่อนคนอื่น<br>• **Moat-Buffered SL:** คำนวณ SL หลบใต้แนวรับด้วยระยะ `ATR Buffer + Live Broker Spread` ป้องกันโดนกวาด Stop Hunt | ✅ คำนวณสด |
 | **Pro Trading Journal (Gallery)** | ภาพ Snapshot กราฟความละเอียดสูง มีแกนเวลา (BKK Time), สเกลราคาและตาราง Grid, ปริมาณการซื้อขาย (Volume), เส้น **MA(50) & MA(200)**, และโซนแนวรับ-แนวต้าน | ✅ ปรับปรุงใหม่ |
 
@@ -120,7 +134,7 @@ python scripts/export_journal.py
 python scripts/report_by_group.py --symbol XAU
 python scripts/analyze_exits.py --symbol XAU
 
-# 8. เครื่องมือจัดการไม้หลัง +1R ผ่าน Hard Gate (AI เรียกใช้เองพร้อมระบุ --reason)
+# 8. เครื่องมือจัดการไม้หลัง +1.25R ผ่าน Hard Gate (AI เรียกใช้เองพร้อมระบุ --reason | Auto BE +1.25R)
 python -m src.execution.ai_trader_bridge close-partial --ticket <TICKET> --fraction 0.5 --reason "<เหตุผล>"
 python -m src.execution.ai_trader_bridge trail-sl --ticket <TICKET> --sl <NEW_SL> --reason "<เหตุผล>"
 ```
@@ -135,16 +149,17 @@ pip install -r requirements.txt
 ```
 
 ### 2. ตั้งค่า MT5 และ AI Trader (สำหรับเครื่องใหม่)
-1. เปิดโปรแกรม **MetaTrader 5 (แนะนำ Exness)** และล็อกอินบัญชี Demo หรือ Cent ที่ต้องการใช้งาน
-2. คัดลอก `.env.example` เป็น `.env` แล้วใส่ค่าของเครื่องตัวเอง หรือสั่งให้ AI ช่วยตั้งค่าแบบ Interactive ด้วยคำสั่ง:
-   - พิมพ์ `/setting-ai-trader` ในแชทของ Antigravity AI (ระบบจะแสดงค่าปัจจุบันทั้งหมด เช่น ขนาด Lot, บัญชี MT5, Spread Guard และถามว่าต้องการปรับค่าไหน)
-   - หรือดูค่าปัจจุบันผ่าน CLI:
+1. เปิดโปรแกรม **MetaTrader 5 (แนะนำ Exness)**, ล็อกอินบัญชี Demo หรือ Cent ที่ต้องการใช้งาน และเปิดปุ่ม **Algo Trading**
+2. เปิดแชทใน Antigravity แล้วพิมพ์ `/xauusd-ai-trader-workflow` (ระบบจะตรวจความพร้อมและถามตั้งค่า `.env` ให้อัตโนมัติหากยังไม่เคยตั้งค่า) หรือพิมพ์ `/setting-ai-trader` เพื่อดู/แก้ค่าแบบ Interactive
+   - หรือตรวจผ่าน CLI โดยตรง:
      ```bash
-     python -m src.execution.ai_trader_settings_cli show
+     python -m src.execution.ai_trader_settings_cli preflight --asset XAU
      ```
-3. เริ่มรัน AI Trader ด้วย Workflow เดียวกัน:
-   - ทองคำ XAU/USD: `/xauusd-ai-trader-workflow`
-   - บิตคอยน์ BTC/USD: `/btcusd-ai-trader-workflow`
+3. คำสั่ง AI Trader Skills ที่มีให้ใช้งาน:
+   - ทองคำ XAU/USD (Mode 2): `/xauusd-ai-trader-workflow`
+   - บิตคอยน์ BTC/USD (Mode 2): `/btcusd-ai-trader-workflow`
+   - ทองคำ XAU/USD (Mode 1 Full Auto Loop): `/xauusd-m5-execution-workflow`
+   - ตั้งค่าเครื่อง / พอร์ต / Lot: `/setting-ai-trader`
 
 ### 3. รันโปรแกรม Web Dashboard
 ```bash
@@ -156,7 +171,7 @@ python run.py
 
 ## กติกาการกำหนดและ Bump `STRATEGY_VERSION`
 
-ระบบใช้ค่าคงที่ `STRATEGY_VERSION` ใน [config/settings.py](config/settings.py) รูปแบบ **`vYYYYMMDD-n`** (เช่น `v20261201-1`, `v20261201-2`) เป็น Single Source of Truth สำหรับแท็กทุกออเดอร์ใน MT5 comment, `data_store/order_audit.jsonl` และตาราง `trade_history` เพื่อวัดผลเปรียบเทียบแต่ละเวอร์ชันได้อย่างแม่นยำ
+ระบบใช้ค่าคงที่ `STRATEGY_VERSION` ใน [config/settings.py](config/settings.py) รูปแบบ **`vYYYYMMDD-n`** (ปัจจุบัน: `v20261206-1`) เป็น Single Source of Truth สำหรับแท็กทุกออเดอร์ใน MT5 comment, `data_store/order_audit.jsonl` และตาราง `trade_history` เพื่อวัดผลเปรียบเทียบแต่ละเวอร์ชันได้อย่างแม่นยำ
 
 - **ต้อง Bump เวอร์ชันทุกครั้ง** เมื่อมีการเปลี่ยนแปลงที่ส่งผลต่อการตัดสินใจเทรดหรือโครงสร้างความเสี่ยง:
   1. เปลี่ยนตรรกะการเข้า/ออกไม้, เกณฑ์ Zone/Fibo/Market Structure หรือ Entry Pattern
@@ -174,4 +189,4 @@ python run.py
 ```bash
 pytest
 ```
-ครอบคลุมการทดสอบครบถ้วน (Indicators, Fractal S/R, Headroom Guard, Backtest 70/30, MT5 Client Bridge, Single Position Guard, Gold Strategy Multi-TF D&S, Risk-Based Lot Sizing, Quantitative Regime Filter, Post-+1R Telemetry/Tools, Playbook Compiler, และ Capture Service) — ล่าสุด `152 passed, 1 failed` (เหลืออัปเดตค่าคาดหวังใน `test_ai_trader_mode.py` จากการปรับ `XAU_TARGET_RISK_PCT` เป็น `2.00%`)
+ครอบคลุมการทดสอบครบถ้วน (Indicators, Fractal S/R, Headroom Guard, Backtest 70/30, MT5 Client Bridge, Single Position Guard, Gold Strategy Multi-TF D&S, Risk-Based Lot Sizing, Quantitative Regime Filter, Post-+1R Telemetry/Tools, Playbook Compiler, และ Capture Service) — ชุด Gold (`test_gold_strategy.py`, `test_ai_trader_mode.py`, `test_gold_limit_manager.py`, `test_phase3_regime.py`, `test_phase4_post1r.py`, `test_systemic_breakeven_limit.py`) ผ่านครบ **`49 passed` (0 failed)**

@@ -21,9 +21,9 @@ class Settings(BaseSettings):
     screenshots_dir: Path = BASE_DIR / "screenshots"
     database_url: str = f"sqlite:///{BASE_DIR / 'data_store' / 'autotrade.db'}"
     
-    # Trading & Risk Controls (Defaults based on user agreement)
-    trading_mode: str = "LIVE"  # READ_ONLY, DEMO, LIVE
-    execution_enabled: bool = True
+    # Trading & Risk Controls (Safe neutral defaults until configured via .env)
+    trading_mode: str = "READ_ONLY"  # READ_ONLY, DEMO, LIVE
+    execution_enabled: bool = False
     base_capital_thb: float = 3000.0
     max_leverage: float = 5.0  # Max notional position value / Capital <= 5.0
     risk_per_trade_percent: float = 2.0
@@ -45,8 +45,8 @@ class Settings(BaseSettings):
     mt5_server: str = "Exness-MT5Trial1"
 
     # AI Trader Account & Lot Configuration (Mode 2)
-    mt5_demo_login: int = 434552387
-    mt5_cent_login: int = 160219615
+    mt5_demo_login: int = 0
+    mt5_cent_login: int = 0
     xau_demo_lot: float = 0.01
     xau_cent_lot: float = 0.12
     xau_cent_symbol: str = "XAUUSDc"

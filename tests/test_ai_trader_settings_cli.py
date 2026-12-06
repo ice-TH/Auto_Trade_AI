@@ -8,6 +8,7 @@ import pytest
 from src.execution.ai_trader_settings_cli import (
     get_settings_snapshot,
     main,
+    run_preflight_check,
     update_env_values,
 )
 
@@ -53,3 +54,54 @@ def test_cli_show_outputs_valid_json(capsys: pytest.CaptureFixture[str]) -> None
     assert "XAU_DEMO_LOT" in data["current_settings"]
     assert "XAU_CENT_LOT" in data["current_settings"]
     assert "BTC_DEMO_LOT" in data["current_settings"]
+
+
+def test_preflight_flags_missing_env_and_passes_when_configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    missing_env = tmp_path / ".env"
+    res_missing = run_preflight_check(asset="XAU", connect_mt5=False, env_path=missing_env)
+    codes_missing = {issue["code"] for issue in res_missing["issues"]}
+    assert res_missing["ready"] is False
+    assert "ENV_MISSING" in codes_missing
+
+    # Configured .env with mocked connected Demo MT5 terminal passes preflight
+    missing_env.write_text(
+        "TRADING_MODE=DEMO\nEXECUTION_ENABLED=true\nMT5_DEMO_LOGIN=999001\nMT5_CENT_LOGIN=0\n",
+        encoding="utf-8",
+    )
+    from src.execution import ai_trader_settings_cli as mod
+
+    monkeypatch.setattr(mod, "MT5_AVAILABLE", True)
+    monkeypatch.setattr(mod.mt5_client, "connect", lambda: {"connected": True})
+    monkeypatch.setattr(
+        mod.mt5_client,
+        "account_info",
+        {
+            "login": 999001,
+            "server": "Exness-MT5Trial1",
+            "currency": "USD",
+            "balance": 1000.0,
+            "is_demo": True,
+            "trade_allowed": True,
+        },
+    )
+
+    res_ok = run_preflight_check(asset="XAU", connect_mt5=True, env_path=missing_env)
+    assert res_ok["ready"] is True
+    assert res_ok["issues"] == []
+
+    # Real/Cent account not matching MT5_CENT_LOGIN is flagged
+    monkeypatch.setattr(
+        mod.mt5_client,
+        "account_info",
+        {
+            "login": 888777,
+            "server": "Exness-MT5Real1",
+            "currency": "USC",
+            "balance": 5000.0,
+            "is_demo": False,
+            "trade_allowed": True,
+        },
+    )
+    res_cent = run_preflight_check(asset="XAU", connect_mt5=True, env_path=missing_env)
+    assert res_cent["ready"] is False
+    assert "CENT_ACCOUNT_NOT_WHITELISTED" in {i["code"] for i in res_cent["issues"]}

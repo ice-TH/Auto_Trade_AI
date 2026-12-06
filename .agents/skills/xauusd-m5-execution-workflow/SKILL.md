@@ -1,7 +1,6 @@
 ---
 name: xauusd-m5-execution-workflow
-description: Workflow การวิเคราะห์โครงสร้าง 3 กรอบเวลา (1H/15m/M5) ระบบวางคำสั่งอัจฉริยะ Dynamic Limit Order Management (Option 2) และการควบคุมความเสี่ยง Stop Loss สูงสุด $8.00 USD สำหรับทองคำ (XAUUSD / XAUUSDc)
-version: 2.0.0
+description: โหมดที่ 1 (Full Auto Loop) สำหรับทองคำ XAUUSD / XAUUSDc — มี Step 0 Pre-flight ตรวจความพร้อม/ตั้งค่าเครื่องใหม่อัตโนมัติ พร้อมระบบวิเคราะห์โครงสร้าง 3 กรอบเวลา (1H/15m/M5) และ Dynamic Limit Order Management (SL สูงสุด $8.00 USD)
 ---
 
 # XAU/USD Dynamic Limit Order & Structural SL Workflow (V2.0)
@@ -11,6 +10,22 @@ Workflow นี้สรุปขั้นตอนการทำงานแ�
 2. **15m (15 นาที):** คำนวณ ATR, แนวโน้ม EMA15/MA50, Headroom Guard, และกรอบแนวรับ-แนวต้านหลัก
 3. **Dynamic Limit Placement:** วางคำสั่ง **Pending Limit Order (Buy Limit / Sell Limit)** ดักล่วงหน้าที่ระดับ **Fibonacci 65.0% OTE หรือกึ่งกลางโซน Base (Discount 50%)** โดยไม่ต้องรอแท่งเทียนปิด ทำให้ได้ราคาต้นทุนคมที่สุดและระยะ SL แคบลง ($\le \$8.00$)
 4. **Order Lifecycle Manager (ลูปตรวจทุก 60-90 วินาที):** บอททำหน้าที่คอยตรวจสอบคำสั่ง Limit ที่ค้างอยู่ หากพบแท่งเทียนทิ้งตัวแรง (Falling Knife) หรือแนวรับแตก จะสั่ง **Cancel / ยกเลิกคำสั่งทันที** เพื่อไม่ให้รับมีดตก
+
+---
+
+## Step 0: Pre-flight Check (ตรวจความพร้อมก่อนเริ่ม — ถ้าพร้อมแล้วจะผ่านทันทีใน 1 คำสั่ง)
+
+1. **เลือก Python ที่ใช้รัน:** ถ้ามี `.venv\Scripts\python.exe` ให้ใช้ตัวนั้นแทน `python` ในทุกคำสั่งของโหมดนี้ มิฉะนั้นใช้ `python`
+2. **รันคำสั่งตรวจความพร้อม:**
+   ```powershell
+   python -m src.execution.ai_trader_settings_cli preflight --asset XAU
+   ```
+3. **ตีความผลลัพธ์:**
+   - **ถ้าคำสั่ง Error (`ModuleNotFoundError` / `ImportError`) หรือ `missing_packages` ไม่ว่าง:**
+     - หากเครื่องยังไม่มี `python` เลย ให้แจ้งวิธีติดตั้ง Python 3.10+ แล้วหยุดรอ
+     - หากขาดแพ็กเกจ ให้ **ถามยืนยันผู้ใช้ 1 ครั้ง** ว่าจะให้สร้าง `.venv` และติดตั้ง `requirements.txt` หรือไม่ เมื่อยืนยันแล้วให้ติดตั้งและรัน `preflight` ซ้ำ
+   - **ถ้า `"ready": true`:** ข้ามไป **ส่วนที่ 1 / ส่วนที่ 2** เพื่อรัน `agent_bridge` ได้เลยทันที
+   - **ถ้า `"ready": false`:** แจ้งแก้ปัญหา MT5 หรือถามยืนยันตั้งค่าบัญชี/Lot/Execution ผ่าน `ai_trader_settings_cli set --pair ...` จน `"ready": true` ก่อนรันคำสั่งเทรด
 
 ---
 
@@ -85,10 +100,10 @@ flowchart TD
 
 ### กฎข้อที่ 4: การทำงานแบบ Full Auto ในคำสั่งเดียว
 - คำสั่งรันผ่าน Bridge CLI:
-  ```bash
-  python -m src.execution.agent_bridge gold-strategy --symbol XAUUSDc --manage-limits
+  ```powershell
+  python -m src.execution.agent_bridge gold-strategy --manage-limits
   ```
   หรือสั่งรันลูปต่อเนื่อง:
-  ```bash
+  ```powershell
   python -m src.execution.agent_bridge gold-loop --interval 60
   ```
