@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     btc_max_spread_usd: float = 18.0
 
     # Strategy Versioning & Telemetry (Phase 1)
-    strategy_version: str = "v20261207-1"  # Format: vYYYYMMDD-n
+    strategy_version: str = "v20261207-2"  # Format: vYYYYMMDD-n
     enable_trade_telemetry: bool = True
 
     # Risk-Based Lot Sizing Hard Gate (Phase 2)
@@ -71,8 +71,8 @@ class Settings(BaseSettings):
     regime_chop_adx_max: float = 20.0
     regime_chop_index_min: float = 61.8
 
-    # Limit-First Execution, Session & Exit Tuning (v20261206-1 — MT5 2000-bar Backtest Validated)
-    xau_be_trigger_r: float = 1.25           # Auto Break-Even trigger (upgraded from 1.0R; validated neutral on M15 & saves +3R/+5R M5 runners)
+    # Limit-First Execution, Session & Exit Tuning (v20261207-2 — 4000-bar MT5 BE Sweep Validated)
+    xau_be_trigger_r: float = 1.00           # Auto Break-Even trigger (tuned back to 1.00R from 1.25R; 4000-bar backtest showed 1.00R cuts full SL hits & MaxDD)
     xau_profit_wakeup_r: float = 1.25        # Radar wakeup milestone while holding position for partial/trail decisions
     xau_trend_max_rr: float = 2.50           # Allow up to 2.5R TP target during TREND regime (backtest: PF 0.75 -> 0.99)
     xau_asian_filter_enabled: bool = True    # Require Golden Zone / H1 RR on M15/H1 zones during Asian/Off-hours (backtest: MaxDD 6.96R -> 5.00R)
