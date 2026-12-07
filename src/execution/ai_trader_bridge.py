@@ -24,6 +24,7 @@ from src.execution.mt5_client import MT5Client, mt5_client
 from src.execution.order_registry import STRATEGY_VERSION, infer_entry_pattern, record_order
 from src.analysis.gold_strategy import MIN_GOLD_SL_USD, MAX_GOLD_SL_USD, MIN_GOLD_RR_RATIO, scan_gold_setup
 from src.analysis.gold_position_manager import manage_gold_positions
+from src.analysis.indicators import calculate_atr, calculate_ema
 from src.analysis.regime import evaluate_gold_regime
 from src.analysis.gold_ai_context import (
     build_gold_ai_context,
@@ -42,6 +43,75 @@ from src.risk.news_guard import (
 MAX_ALLOWED_SPREAD_USD = settings.xau_max_spread_usd
 MAX_AI_LIMIT_RENEWALS = 5
 MAX_LIMIT_DRIFT_ATR = 2.0
+A_PLUS_ELIGIBLE_TIERS = {
+    "GOLDEN_ZONE_CONFLUENCE",
+    "NEARBY_GOLDEN_ZONE_SHIFT",
+    "H1_ROLE_REVERSAL",
+    "H1_KEY_ZONE",
+}
+
+
+def _is_a_plus_key_zone(entry_tier: Optional[str]) -> bool:
+    tier_norm = str(entry_tier or "").strip().upper()
+    if not tier_norm:
+        return False
+    if tier_norm in A_PLUS_ELIGIBLE_TIERS:
+        return True
+    return (
+        "GOLDEN_ZONE" in tier_norm
+        or "ROLE_REVERSAL" in tier_norm
+        or tier_norm.startswith("H1_")
+    )
+
+
+def _resolve_effective_risk_pct(
+    risk_tier: str,
+    rr: float,
+    entry_tier: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Resolve effective % risk per trade (Normal 2% vs A+ High-Conviction 3%):
+    - Never exceeds `xau_high_conviction_risk_pct` (3%) or `xau_target_risk_pct` (2%).
+    - If AI requests `high` (3%) without passing Python's A+ Key-Zone + Min R:R gate,
+      safely auto-downgrades to `normal` (2%) instead of blocking a valid normal trade.
+    """
+    base_pct = float(settings.xau_target_risk_pct)
+    high_pct = max(base_pct, float(settings.xau_high_conviction_risk_pct))
+    min_rr_a_plus = float(settings.xau_high_conviction_min_rr)
+    req = str(risk_tier or "normal").strip().lower()
+    if req != "high":
+        return {
+            "requested_tier": "normal",
+            "effective_tier": "normal",
+            "target_risk_pct": base_pct,
+            "downgraded": False,
+            "note": None,
+        }
+
+    reasons: List[str] = []
+    if rr < min_rr_a_plus:
+        reasons.append(f"R:R {rr:.2f} < {min_rr_a_plus:.2f}")
+    if not _is_a_plus_key_zone(entry_tier):
+        reasons.append(
+            f"entry_tier '{entry_tier or 'none'}' ไม่ใช่จุดสำคัญ A+ (ต้องเป็น GOLDEN_ZONE / H1_ROLE_REVERSAL / H1_KEY_ZONE)"
+        )
+
+    if reasons:
+        return {
+            "requested_tier": "high",
+            "effective_tier": "normal",
+            "target_risk_pct": base_pct,
+            "downgraded": True,
+            "note": f"Auto-downgraded risk tier high -> normal ({base_pct:.2f}%): " + "; ".join(reasons),
+        }
+
+    return {
+        "requested_tier": "high",
+        "effective_tier": "high",
+        "target_risk_pct": high_pct,
+        "downgraded": False,
+        "note": f"A+ High-Conviction unlocked ({str(entry_tier).upper()}, R:R {rr:.2f} >= {min_rr_a_plus:.2f}) -> {high_pct:.2f}%",
+    }
 
 logger = logging.getLogger("ai_trader_bridge")
 _AI_LIMIT_RENEWALS: Dict[int, int] = {}
@@ -70,6 +140,98 @@ def _capture_entry_regime(
     except Exception as exc:
         logger.debug(f"Regime capture skipped for {symbol}: {exc}")
         return None
+
+
+def _capture_entry_market_guards(
+    symbol: str,
+    cli: MT5Client,
+    regime_override: Optional[Dict[str, Any]] = None,
+    atr_m15_override: Optional[float] = None,
+    h1_trend_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Capture closed-bar regime, M15 ATR, and H1 trend snapshot at order placement time (v20261208-1).
+    Never raises; gracefully returns None fields when offline/disconnected (preserving mock unit tests).
+    """
+    regime_snap: Optional[Dict[str, Any]] = regime_override
+    atr_m15_val: Optional[float] = float(atr_m15_override) if atr_m15_override is not None else None
+    h1_trend_val: Optional[str] = str(h1_trend_override).upper() if h1_trend_override else None
+
+    need_fetch = cli.is_connected and (
+        (settings.enable_regime_filter and regime_snap is None)
+        or atr_m15_val is None
+        or h1_trend_val is None
+    )
+    if need_fetch:
+        try:
+            adp = MT5DataAdapter()
+            bars_15m = adp.get_bars(symbol, TimeFrame.M15, limit=140)
+            bars_h1 = adp.get_bars(symbol, TimeFrame.H1, limit=60)
+            if settings.enable_regime_filter and regime_snap is None:
+                regime_snap = evaluate_gold_regime(bars_15m, bars_h1)
+            if atr_m15_val is None and bars_15m and len(bars_15m) >= 16:
+                atr_series = calculate_atr(bars_15m[:-1], 14)
+                if atr_series and atr_series[-1].get("value"):
+                    atr_m15_val = round(float(atr_series[-1]["value"]), 2)
+            if h1_trend_val is None and bars_h1 and len(bars_h1) >= 52:
+                closed_h1 = bars_h1[:-1]
+                ema20_s = calculate_ema(closed_h1, 20)
+                ema50_s = calculate_ema(closed_h1, 50)
+                if ema20_s and ema50_s:
+                    e20 = float(ema20_s[-1]["value"])
+                    e50 = float(ema50_s[-1]["value"])
+                    if e20 > e50:
+                        h1_trend_val = "BULLISH"
+                    elif e20 < e50:
+                        h1_trend_val = "BEARISH"
+                    else:
+                        h1_trend_val = "NEUTRAL"
+        except Exception as exc:
+            logger.debug(f"Market guard capture skipped for {symbol}: {exc}")
+
+    return {
+        "regime": regime_snap,
+        "atr_m15": atr_m15_val,
+        "h1_trend": h1_trend_val,
+    }
+
+
+def _check_regime_enforcement(
+    order_kind: str,
+    direction: str,
+    symbol: str,
+    regime: Optional[Dict[str, Any]],
+    entry_tier: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Enforce settings.regime_enforcement ('off' | 'filter_chop' | 'block_chop') during RANGE_CHOP.
+    Returns a rejection gate dict if blocked, or None if allowed.
+    """
+    if not settings.enable_regime_filter or not regime:
+        return None
+    if str(regime.get("regime_label") or "").upper() != "RANGE_CHOP":
+        return None
+    enf = str(settings.regime_enforcement or "off").strip().lower()
+    if enf == "block_chop":
+        return {
+            "valid": False,
+            "code": "BLOCKED_RANGE_CHOP",
+            "reason": (
+                f"Regime Guard ({enf}): บล็อกคำสั่ง {order_kind} {direction} {symbol} ช่วงตลาด RANGE_CHOP "
+                f"(ADX_M15={regime.get('adx_m15')}, CHOP_M15={regime.get('chop_m15')})"
+            ),
+        }
+    if enf == "filter_chop" and not _is_a_plus_key_zone(entry_tier):
+        return {
+            "valid": False,
+            "code": "BLOCKED_RANGE_CHOP_WEAK_ZONE",
+            "reason": (
+                f"Regime Guard (filter_chop): ช่วงตลาด RANGE_CHOP อนุญาตเฉพาะจุดสำคัญ A+ "
+                f"(GOLDEN_ZONE / H1_ROLE_REVERSAL / H1_KEY_ZONE) เท่านั้น "
+                f"(ได้รับ entry_tier='{entry_tier or 'none'}')"
+            ),
+        }
+    return None
 
 
 def _log_regime_advisory(order_kind: str, direction: str, symbol: str, regime: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -221,6 +383,11 @@ def validate_ai_gold_order(
     spread: float,
     client: Optional[MT5Client] = None,
     adapter: Optional[MT5DataAdapter] = None,
+    risk_tier: str = "normal",
+    entry_tier: Optional[str] = None,
+    atr_m15: Optional[float] = None,
+    h1_trend: Optional[str] = None,
+    regime: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Hard Risk Gate enforced strictly in code before ANY AI Trader order reaches MT5:
@@ -260,6 +427,11 @@ def validate_ai_gold_order(
     if not spread_ok:
         return {"valid": False, "code": "BLOCKED_SPREAD_GUARD", "reason": spread_msg}
 
+    # 2b. Regime Enforcement Gate (v20261208-1: filter_chop / block_chop)
+    regime_block = _check_regime_enforcement(kind_up, dir_up, acc_spec["symbol"], regime, entry_tier=entry_tier)
+    if regime_block is not None:
+        return regime_block
+
     # 3. SL/TP Geometry & Limit Placement Validity
     if sl_price <= 0 or tp_price <= 0 or entry_price <= 0:
         return {"valid": False, "code": "MISSING_SL_OR_TP", "reason": "Entry, Hard Stop Loss, and Take Profit must all be > 0."}
@@ -291,11 +463,27 @@ def validate_ai_gold_order(
                 "reason": f"SELL_LIMIT price (${entry_price:.2f}) must be strictly above current price (${current_price:.2f}).",
             }
 
-    # 4. Hard SL Cap ($2.00–$8.00) & Minimum R:R (>= 1.50)
+    # 4. Hard SL Cap ($2.00–$8.00), ATR-Relative Minimum SL Floor, & Minimum R:R (>= 1.50)
     sl_dist = round(abs(entry_price - sl_price), 2)
     tp_dist = round(abs(tp_price - entry_price), 2)
     if sl_dist < MIN_GOLD_SL_USD:
         return {"valid": False, "code": "REJECTED_SL_TOO_TIGHT", "reason": f"SL distance (${sl_dist:.2f}) is too tight for Gold noise (< ${MIN_GOLD_SL_USD:.2f})."}
+    atr_sl_ratio = float(getattr(settings, "xau_min_sl_atr_ratio", 0.50) or 0.0)
+    effective_min_sl = MIN_GOLD_SL_USD
+    if atr_m15 is not None and atr_m15 > 0 and atr_sl_ratio > 0:
+        effective_min_sl = round(
+            max(MIN_GOLD_SL_USD, min(float(atr_m15) * atr_sl_ratio, MAX_GOLD_SL_USD - 1.0)),
+            2,
+        )
+        if sl_dist < effective_min_sl:
+            return {
+                "valid": False,
+                "code": "REJECTED_SL_BELOW_ATR_FLOOR",
+                "reason": (
+                    f"ATR SL Floor: ระยะ SL ${sl_dist:.2f} แคบกว่าเกณฑ์ความผันผวนขั้นต่ำ "
+                    f"${effective_min_sl:.2f} ({atr_sl_ratio:.2f}x ATR M15 ที่ ${float(atr_m15):.2f})"
+                ),
+            }
     if sl_dist > MAX_GOLD_SL_USD:
         return {
             "valid": False,
@@ -311,11 +499,31 @@ def validate_ai_gold_order(
             "reason": f"Minimum R:R Guard: R:R {rr:.2f} ต่ำกว่าเกณฑ์ขั้นต่ำ {MIN_GOLD_RR_RATIO:.2f}",
         }
 
-    # 5. Risk-Based Lot Sizing Hard Gate (Phase 2)
+    # 5. Risk-Based Lot Sizing Hard Gate (Phase 2 + A+ Risk Tier 2%/3% + Counter-H1 0.5x Scaling)
     locked_vol = acc_spec["locked_volume"]
     risk_pct_val: Optional[float] = None
     risk_usd_val: Optional[float] = None
     sizing_meta: Dict[str, Any] = {}
+    risk_tier_info = _resolve_effective_risk_pct(risk_tier=risk_tier, rr=rr, entry_tier=entry_tier)
+
+    h1_up = str(h1_trend or "").strip().upper()
+    is_counter_h1 = (dir_up == "BUY" and h1_up == "BEARISH") or (dir_up == "SELL" and h1_up == "BULLISH")
+    counter_h1_scale = float(getattr(settings, "xau_counter_h1_risk_scale", 0.50) or 1.0)
+    counter_h1_scaled = False
+    if is_counter_h1 and 0.0 < counter_h1_scale < 1.0:
+        base_normal_pct = float(settings.xau_target_risk_pct)
+        scaled_pct = round(base_normal_pct * counter_h1_scale, 2)
+        risk_tier_info = {
+            "requested_tier": risk_tier_info["requested_tier"],
+            "effective_tier": "counter_h1",
+            "target_risk_pct": scaled_pct,
+            "downgraded": True,
+            "note": (
+                f"Counter-H1 Guard ({dir_up} vs H1={h1_up}): ลดความเสี่ยงอัตโนมัติ "
+                f"{counter_h1_scale:.2f}x -> {scaled_pct:.2f}%"
+            ),
+        }
+        counter_h1_scaled = True
 
     if settings.enable_risk_based_lot_sizing:
         sizing_info = cli.get_symbol_sizing_info(acc_spec["symbol"])
@@ -334,7 +542,7 @@ def validate_ai_gold_order(
 
         sizing = calculate_risk_based_lot(
             balance=float(sizing_info["balance"]),
-            risk_pct=float(settings.xau_target_risk_pct),
+            risk_pct=float(risk_tier_info["target_risk_pct"]),
             sl_distance_usd=sl_dist,
             trade_tick_value=float(sizing_info["trade_tick_value"]),
             trade_tick_size=float(sizing_info["trade_tick_size"]),
@@ -350,6 +558,11 @@ def validate_ai_gold_order(
         risk_pct_val = sizing["risk_pct"]
         risk_usd_val = sizing["risk_usd"]
         sizing_meta = {
+            "requested_risk_tier": risk_tier_info["requested_tier"],
+            "effective_risk_tier": risk_tier_info["effective_tier"],
+            "risk_tier_downgraded": risk_tier_info["downgraded"],
+            "counter_h1_scaled": counter_h1_scaled,
+            "risk_tier_note": risk_tier_info["note"],
             "target_risk_pct": sizing["target_risk_pct"],
             "value_per_usd_per_lot": sizing["value_per_usd_per_lot"],
             "raw_lot": sizing["raw_lot"],
@@ -365,6 +578,10 @@ def validate_ai_gold_order(
         "lot": locked_vol,
         "risk_pct": risk_pct_val,
         "risk_usd": risk_usd_val,
+        "effective_risk_tier": risk_tier_info["effective_tier"],
+        "counter_h1_scaled": counter_h1_scaled,
+        "min_sl_atr_floor": effective_min_sl,
+        "risk_tier_note": risk_tier_info["note"],
         "sizing": sizing_meta,
         "direction": dir_up,
         "entry": round(entry_price, 2),
@@ -434,6 +651,9 @@ def ai_place_market(
     entry_tier: Optional[str] = None,
     entry_pattern: Optional[str] = None,
     regime_override: Optional[Dict[str, Any]] = None,
+    risk_tier: str = "normal",
+    atr_m15_override: Optional[float] = None,
+    h1_trend_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     cli = client or mt5_client
     spec = _resolve_gold_account_and_symbol(cli)
@@ -441,6 +661,15 @@ def ai_place_market(
     mkt = _live_price_and_spread(cli, symbol, direction)
     entry_px = price_override if price_override is not None else mkt["price"]
     spread = spread_override if spread_override is not None else mkt["spread"]
+
+    guards = _capture_entry_market_guards(
+        symbol,
+        cli,
+        regime_override=regime_override,
+        atr_m15_override=atr_m15_override,
+        h1_trend_override=h1_trend_override,
+    )
+    regime_snap = guards["regime"]
 
     gate = validate_ai_gold_order(
         order_kind="MARKET",
@@ -451,9 +680,14 @@ def ai_place_market(
         current_price=entry_px,
         spread=spread,
         client=cli,
+        risk_tier=risk_tier,
+        entry_tier=entry_tier,
+        atr_m15=guards["atr_m15"],
+        h1_trend=guards["h1_trend"],
+        regime=regime_snap,
     )
     if not gate["valid"]:
-        return {"success": False, "gate": gate}
+        return {"success": False, "gate": gate, "regime": regime_snap}
 
     # Cancel any leftover Gold pending orders before/after market fill to prevent double exposure
     cancelled_pending = []
@@ -463,7 +697,6 @@ def ai_place_market(
             cancelled_pending.append(po["ticket"])
             _AI_LIMIT_RENEWALS.pop(po["ticket"], None)
 
-    regime_snap = _capture_entry_regime(gate["symbol"], cli, regime_override=regime_override)
     regime_warn = _log_regime_advisory("MARKET", gate["direction"], gate["symbol"], regime_snap)
 
     order_res = cli.send_order(
@@ -532,6 +765,9 @@ def ai_place_limit(
     entry_tier: Optional[str] = None,
     entry_pattern: Optional[str] = None,
     regime_override: Optional[Dict[str, Any]] = None,
+    risk_tier: str = "normal",
+    atr_m15_override: Optional[float] = None,
+    h1_trend_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     cli = client or mt5_client
     spec = _resolve_gold_account_and_symbol(cli)
@@ -539,6 +775,15 @@ def ai_place_limit(
     mkt = _live_price_and_spread(cli, symbol, direction)
     curr_px = current_price_override if current_price_override is not None else mkt["mid"]
     spread = spread_override if spread_override is not None else mkt["spread"]
+
+    guards = _capture_entry_market_guards(
+        symbol,
+        cli,
+        regime_override=regime_override,
+        atr_m15_override=atr_m15_override,
+        h1_trend_override=h1_trend_override,
+    )
+    regime_snap = guards["regime"]
 
     gate = validate_ai_gold_order(
         order_kind="LIMIT",
@@ -549,9 +794,14 @@ def ai_place_limit(
         current_price=curr_px,
         spread=spread,
         client=cli,
+        risk_tier=risk_tier,
+        entry_tier=entry_tier,
+        atr_m15=guards["atr_m15"],
+        h1_trend=guards["h1_trend"],
+        regime=regime_snap,
     )
     if not gate["valid"]:
-        return {"success": False, "gate": gate}
+        return {"success": False, "gate": gate, "regime": regime_snap}
 
     ttl_clamped = max(5, min(int(ttl_minutes), 30))
 
@@ -563,7 +813,6 @@ def ai_place_limit(
             replaced_tickets.append(po["ticket"])
             _AI_LIMIT_RENEWALS.pop(po["ticket"], None)
 
-    regime_snap = _capture_entry_regime(gate["symbol"], cli, regime_override=regime_override)
     regime_warn = _log_regime_advisory("LIMIT", gate["direction"], gate["symbol"], regime_snap)
 
     order_res = cli.send_limit_order(
@@ -1210,18 +1459,34 @@ def wait_for_trigger(
     init_open_tickets = {int(p["ticket"]) for p in init_open_positions}
     init_pending_tickets = {int(o["ticket"]) for o in _pending_gold_orders(cli)}
     profit_wake_r = float(settings.xau_profit_wakeup_r or 0.0)
-    # Read-only snapshot of tickets ALREADY >= profit_wake_r at radar start (never triggers side-effect BE before loop!)
+    profit_wake_2r = float(settings.xau_profit_milestone_2r or 0.0)
+    tp_approach_pct = float(settings.xau_tp_approach_pct or 0.0)
+    # Read-only snapshots of tickets ALREADY past each milestone at radar start (zero-spam guarantee!)
     init_above_profit_wake: set[int] = set()
-    if profit_wake_r > 0 and init_open_positions:
+    init_above_2r: set[int] = set()
+    init_near_tp: set[int] = set()
+    if init_open_positions:
         for _p in init_open_positions:
+            _tkt = int(_p["ticket"])
             _op = float(_p.get("open_price") or 0.0)
             _sl = float(_p.get("sl") or 0.0)
+            _tp = float(_p.get("tp") or 0.0)
             _cp = float(_p.get("current_price") or 0.0)
+            _is_buy = str(_p.get("direction", "")).upper() == "BUY"
             _risk = abs(_op - _sl) if _sl > 0 else 0.0
             if _risk > 0.10 and _op > 0 and _cp > 0:
-                _gain = (_cp - _op) if str(_p.get("direction", "")).upper() == "BUY" else (_op - _cp)
-                if (_gain / _risk) >= profit_wake_r:
-                    init_above_profit_wake.add(int(_p["ticket"]))
+                _gain = (_cp - _op) if _is_buy else (_op - _cp)
+                _r_now = _gain / _risk
+                if profit_wake_r > 0 and _r_now >= profit_wake_r:
+                    init_above_profit_wake.add(_tkt)
+                if profit_wake_2r > 0 and _r_now >= profit_wake_2r:
+                    init_above_2r.add(_tkt)
+            if tp_approach_pct > 0 and _op > 0 and _tp > 0 and _cp > 0:
+                _tp_span = (_tp - _op) if _is_buy else (_op - _tp)
+                if _tp_span > 0.50:
+                    _prog = ((_cp - _op) if _is_buy else (_op - _cp)) / _tp_span
+                    if _prog >= tp_approach_pct:
+                        init_near_tp.add(_tkt)
 
     if log_progress:
         print(
@@ -1417,26 +1682,60 @@ def wait_for_trigger(
             wake_detail = f"กราฟ M5 แกว่งแรง (${live_rng:.2f} >= 1.6x ATR) ขณะถือออเดอร์ ให้ AI ตรวจเช็กทรงกราฟ"
             break
 
-        # Wake Condition E2: Profit Milestone Wakeup (+1.25R default) for AI partial-close / trail-sl evaluation
-        if curr_open_tickets and profit_wake_r > 0 and settings.enable_post_1r_tools:
+        # Wake Condition E2/E3/E4: Profit Milestones (+1.25R, +2.0R) & TP Approaching (>= 80%)
+        if curr_open_tickets and settings.enable_post_1r_tools:
             excursions = pos_guard.get("excursions") or {}
             milestone_hit = None
+            milestone_2r_hit = None
+            tp_near_hit = None
             for _p in live_open:
                 _tkt = int(_p["ticket"])
-                if _tkt in init_above_profit_wake:
-                    continue
+                _dir = str(_p.get("direction", "")).upper()
+                _is_buy = _dir == "BUY"
+                _op = float(_p.get("open_price") or 0.0)
+                _sl = float(_p.get("sl") or 0.0)
+                _tp = float(_p.get("tp") or 0.0)
+                _cp = float(_p.get("current_price") or c_px)
                 _fl = (excursions.get(_tkt) or {}).get("floating_r_multiple")
                 if _fl is None:
-                    _op = float(_p.get("open_price") or 0.0)
-                    _sl = float(_p.get("sl") or 0.0)
-                    _cp = float(_p.get("current_price") or c_px)
                     _risk = abs(_op - _sl) if _sl > 0 else 0.0
                     if _risk > 0.10 and _op > 0 and _cp > 0:
-                        _gain = (_cp - _op) if str(_p.get("direction", "")).upper() == "BUY" else (_op - _cp)
+                        _gain = (_cp - _op) if _is_buy else (_op - _cp)
                         _fl = round(_gain / _risk, 2)
-                if _fl is not None and float(_fl) >= profit_wake_r:
-                    milestone_hit = (_tkt, float(_fl), str(_p.get("direction", "")).upper())
+
+                # E4: TP Approaching (>= 80% of entry->TP distance, especially useful in Sideway)
+                if tp_approach_pct > 0 and _tkt not in init_near_tp and _op > 0 and _tp > 0 and _cp > 0:
+                    _tp_span = (_tp - _op) if _is_buy else (_op - _tp)
+                    if _tp_span > 0.50:
+                        _prog = ((_cp - _op) if _is_buy else (_op - _cp)) / _tp_span
+                        if _prog >= tp_approach_pct and (_fl is None or float(_fl) >= 0.80):
+                            tp_near_hit = (_tkt, round(_prog * 100.0, 1), float(_fl or 0.0), _dir)
+                            break
+
+                # E3: Stage-2 Profit Milestone (+2.0R) for Swing-M5 trail or 50% partial close
+                if profit_wake_2r > 0 and _tkt not in init_above_2r and _fl is not None and float(_fl) >= profit_wake_2r:
+                    milestone_2r_hit = (_tkt, float(_fl), _dir)
                     break
+
+                # E2: Stage-1 Profit Milestone (+1.25R)
+                if profit_wake_r > 0 and _tkt not in init_above_profit_wake and _fl is not None and float(_fl) >= profit_wake_r:
+                    milestone_hit = (_tkt, float(_fl), _dir)
+                    break
+
+            if tp_near_hit:
+                wake_reason = "TP_APPROACHING"
+                wake_detail = (
+                    f"ไม้ #{tp_near_hit[0]} ({tp_near_hit[3]}) วิ่งมาถึง {tp_near_hit[1]:.1f}% ของระยะ TP "
+                    f"(+{tp_near_hit[2]:.2f}R) — ปลุก AI เช็กทรงกราฟ/ขอบ Sideway เพื่อเก็บกำไรหรือปล่อยรันต่อ"
+                )
+                break
+            if milestone_2r_hit:
+                wake_reason = "PROFIT_MILESTONE_2R"
+                wake_detail = (
+                    f"ไม้ #{milestone_2r_hit[0]} ({milestone_2r_hit[2]}) กำไรแตะ +{milestone_2r_hit[1]:.2f}R "
+                    f"(>= +{profit_wake_2r:.2f}R) — ปลุก AI พิจารณา Trail SL ใต้ Swing M5 (ห่าง >= 1x ATR M5) หรือ close-partial 50%"
+                )
+                break
             if milestone_hit:
                 wake_reason = "PROFIT_MILESTONE_ALERT"
                 wake_detail = (
@@ -1471,6 +1770,8 @@ def wait_for_trigger(
         "LIMIT_ORDER_FILLED",
         "OPEN_POSITION_VOLATILITY_ALERT",
         "PROFIT_MILESTONE_ALERT",
+        "PROFIT_MILESTONE_2R",
+        "TP_APPROACHING",
     ) or (wake_reason == "MARKET_MOMENTUM_ALERT" and momentum_spike_triggered)
     ctx_builder = context_fn or build_gold_ai_context
     ctx_kwargs: Dict[str, Any] = {
@@ -1524,6 +1825,7 @@ def main() -> None:
     parser.add_argument("--reason", "--note", dest="reason", type=str, default="")
     parser.add_argument("--entry-tier", dest="entry_tier", type=str, default="", help="Telemetry: setup entry_tier label")
     parser.add_argument("--entry-pattern", dest="entry_pattern", type=str, default="", help="Telemetry: zone_limit / micro_limit / m5_sub / market")
+    parser.add_argument("--risk-tier", dest="risk_tier", type=str, choices=["normal", "high"], default="normal", help="Risk tier: normal (2%%) or high (3%% A+ key zone, requires R:R >= 2.0 & A+ entry-tier)")
     parser.add_argument("--poll", type=float, default=20.0, help="Radar poll interval in seconds")
     parser.add_argument("--max-wait", type=float, default=900.0, help="Max wait seconds before heartbeat wakeup")
     parser.add_argument("--proximity-atr", type=float, default=0.80, help="ATR multiple proximity threshold to wake AI")
@@ -1553,6 +1855,7 @@ def main() -> None:
             reason=args.reason or "AI Market Entry",
             entry_tier=args.entry_tier or None,
             entry_pattern=args.entry_pattern or None,
+            risk_tier=args.risk_tier,
         )
     elif args.action == "place-limit":
         res = ai_place_limit(
@@ -1564,6 +1867,7 @@ def main() -> None:
             reason=args.reason or "AI Limit Entry",
             entry_tier=args.entry_tier or None,
             entry_pattern=args.entry_pattern or None,
+            risk_tier=args.risk_tier,
         )
     elif args.action == "modify-sltp":
         res = ai_modify_sltp(ticket=args.ticket, sl=args.sl, tp=args.tp, reason=args.reason or "AI Modify SL/TP")

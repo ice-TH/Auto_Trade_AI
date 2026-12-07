@@ -213,7 +213,7 @@ def test_build_gold_ai_context_includes_regime_block():
     assert "regime" in ctx
     reg = ctx["regime"]
     assert reg["regime_label"] == "RANGE_CHOP"
-    assert reg["enforcement"] == "off"
+    assert reg["enforcement"] == settings.regime_enforcement
     assert reg["adx_m15"] is not None
     assert reg["adx_h1"] is not None
     assert reg["chop_m15"] is not None

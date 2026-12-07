@@ -1256,6 +1256,12 @@ def _build_limit_entry_candidates(
     sess_liq = str((session_info or {}).get("liquidity_status", "")).upper()
     is_asian_low_liq = bool(settings.xau_asian_filter_enabled and sess_liq in ("LOW_MODERATE", "OFF_HOURS"))
     elite_tiers = ("GOLDEN_ZONE_CONFLUENCE", "NEARBY_GOLDEN_ZONE_SHIFT", "H1_ROLE_REVERSAL")
+    atr_sl_ratio = float(getattr(settings, "xau_min_sl_atr_ratio", 0.50) or 0.0)
+    min_sl_atr_floor = (
+        round(max(MIN_GOLD_SL_USD, min(safe_atr * atr_sl_ratio, MAX_GOLD_SL_USD - 1.0)), 2)
+        if atr_sl_ratio > 0 and safe_atr > 0
+        else MIN_GOLD_SL_USD
+    )
 
     ti = trend_indicators or {}
     m15_tr = str(ti.get("trend", "NEUTRAL")).upper()
@@ -1327,7 +1333,7 @@ def _build_limit_entry_candidates(
                 m_rr = round((m_tp - m_entry) / m_sl_dist, 2) if m_sl_dist > 0 else 0.0
                 m_gate_ok = bool(
                     (m_entry < curr_price)
-                    and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
+                    and (min_sl_atr_floor <= m_sl_dist <= MAX_GOLD_SL_USD)
                     and (m_rr >= MIN_GOLD_RR_RATIO)
                 )
                 m_reason = "OK"
@@ -1337,12 +1343,22 @@ def _build_limit_entry_candidates(
                 elif is_chop and enf_mode == "block_chop":
                     m_gate_ok = False
                     m_reason = "บล็อก Micro Buy Limit ช่วง RANGE_CHOP (block_chop)"
+                elif is_chop and enf_mode == "filter_chop" and (not buy_cand or buy_cand.get("entry_tier") not in elite_tiers):
+                    m_gate_ok = False
+                    m_reason = "ช่วง RANGE_CHOP (filter_chop) อนุญาตวาง Micro Buy Limit เฉพาะในโซน Golden Zone หรือ H1 Role Reversal เท่านั้น"
+                elif m_sl_dist < min_sl_atr_floor:
+                    m_gate_ok = False
+                    m_reason = (
+                        f"ระยะ SL ${m_sl_dist:.2f} แคบเกินความผันผวนตลาด "
+                        f"(< {atr_sl_ratio:.2f}x ATR M15 = ${min_sl_atr_floor:.2f}) เสี่ยงโดน Noise สะบัด"
+                    )
                 out["micro_buy_limit"] = {
                     "anchor_m5_low": round(local_low, 2),
                     "entry": m_entry,
                     "sl": m_sl,
                     "tp": m_tp,
                     "sl_distance_usd": m_sl_dist,
+                    "min_sl_atr_floor_usd": min_sl_atr_floor,
                     "rr_ratio": m_rr,
                     "below_current_price": bool(m_entry < curr_price),
                     "passes_hard_gate": m_gate_ok,
@@ -1409,7 +1425,7 @@ def _build_limit_entry_candidates(
                 m_rr = round((m_entry - m_tp) / m_sl_dist, 2) if m_sl_dist > 0 else 0.0
                 m_gate_ok = bool(
                     (m_entry > curr_price)
-                    and (MIN_GOLD_SL_USD <= m_sl_dist <= MAX_GOLD_SL_USD)
+                    and (min_sl_atr_floor <= m_sl_dist <= MAX_GOLD_SL_USD)
                     and (m_rr >= MIN_GOLD_RR_RATIO)
                 )
                 m_reason = "OK"
@@ -1419,12 +1435,22 @@ def _build_limit_entry_candidates(
                 elif is_chop and enf_mode == "block_chop":
                     m_gate_ok = False
                     m_reason = "บล็อก Micro Sell Limit ช่วง RANGE_CHOP (block_chop)"
+                elif is_chop and enf_mode == "filter_chop" and (not sell_cand or sell_cand.get("entry_tier") not in elite_tiers):
+                    m_gate_ok = False
+                    m_reason = "ช่วง RANGE_CHOP (filter_chop) อนุญาตวาง Micro Sell Limit เฉพาะในโซน Golden Zone หรือ H1 Role Reversal เท่านั้น"
+                elif m_sl_dist < min_sl_atr_floor:
+                    m_gate_ok = False
+                    m_reason = (
+                        f"ระยะ SL ${m_sl_dist:.2f} แคบเกินความผันผวนตลาด "
+                        f"(< {atr_sl_ratio:.2f}x ATR M15 = ${min_sl_atr_floor:.2f}) เสี่ยงโดน Noise สะบัด"
+                    )
                 out["micro_sell_limit"] = {
                     "anchor_m5_high": round(local_high, 2),
                     "entry": m_entry,
                     "sl": m_sl,
                     "tp": m_tp,
                     "sl_distance_usd": m_sl_dist,
+                    "min_sl_atr_floor_usd": min_sl_atr_floor,
                     "rr_ratio": m_rr,
                     "above_current_price": bool(m_entry > curr_price),
                     "passes_hard_gate": m_gate_ok,

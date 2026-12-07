@@ -1082,9 +1082,10 @@ def test_v20261206_m5_counter_trend_guard_asian_filter_trend_25r_and_profit_wake
         regime_label="TREND",
         session_info={"liquidity_status": "HIGH"},
     )
+    from config.settings import settings as _cfg
     assert cands_bull_trend["m5_buy_limit_zone"]["passes_hard_gate"] is True
     assert cands_bull_trend["buy_limit_zone"]["passes_hard_gate"] is True
-    assert cands_bull_trend["buy_limit_zone"]["rr_ratio"] >= 2.4
+    assert cands_bull_trend["buy_limit_zone"]["rr_ratio"] >= _cfg.xau_trend_max_rr - 0.1
 
     # 2. Asian low-liquidity session blocks shallow TREND_PULLBACK main zone, while KEEPING with-trend M5 active
     cands_asian = _build_limit_entry_candidates(

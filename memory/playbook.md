@@ -1,7 +1,7 @@
 # Antigravity Active Trading Playbook (Master Unified View)
 *Automated AI Knowledge Base - รวมศูนย์กฎความปลอดภัยกลางและคู่มือเทรดเฉพาะสินทรัพย์*
 
-- **Last Compiled:** 2026-12-07 00:49:15 (BKK UTC+7)
+- **Last Compiled:** 2026-12-07 19:00:55 (BKK UTC+7)
 - **Target Environment:** Exness MT5 (Local IPC)
 - **Architecture:** Modular Playbook (Core Safety + Asset Extensions)
 

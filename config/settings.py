@@ -55,26 +55,32 @@ class Settings(BaseSettings):
     btc_max_spread_usd: float = 18.0
 
     # Strategy Versioning & Telemetry (Phase 1)
-    strategy_version: str = "v20261207-2"  # Format: vYYYYMMDD-n
+    strategy_version: str = "v20261208-1"  # Format: vYYYYMMDD-n
     enable_trade_telemetry: bool = True
 
     # Risk-Based Lot Sizing Hard Gate (Phase 2)
     enable_risk_based_lot_sizing: bool = True
-    xau_target_risk_pct: float = 2.00  # Adjusted from 2.81% to 2.00% for better drawdown control
+    xau_target_risk_pct: float = 2.00  # Normal setup risk % (default)
+    xau_high_conviction_risk_pct: float = 3.00  # A+ Key-Zone tier (requires Golden Zone / H1 Key Zone + R:R >= 2.0 + AI confirmation)
+    xau_high_conviction_min_rr: float = 2.00  # Minimum R:R required to unlock 3% A+ tier
     xau_max_lot: float = 0.24  # 2x legacy Cent lot (0.12); Demo remains capped at xau_demo_lot (0.01)
+    xau_min_sl_atr_ratio: float = 0.50  # Dynamic SL floor = max($2.00, min(0.50 * ATR_M15, MAX_SL - $1.00))
+    xau_counter_h1_risk_scale: float = 0.50  # Auto-scale risk % by 0.5x when entering counter to H1 trend
 
-    # Quantitative Market Regime Filter (Phase 3 — Advisory; backtest proved hard chop-blocking cuts profitable Golden Zone bounces)
+    # Quantitative Market Regime Filter (Phase 3 — filter_chop allows A+ Golden Zone / H1 RR bounces in RANGE_CHOP while filtering weak zones)
     enable_regime_filter: bool = True
-    regime_enforcement: str = "off"  # "off" | "filter_chop" | "block_chop"
+    regime_enforcement: str = "filter_chop"  # "off" | "filter_chop" | "block_chop"
     regime_trend_adx_min: float = 25.0
     regime_trend_chop_max: float = 50.0
     regime_chop_adx_max: float = 20.0
     regime_chop_index_min: float = 61.8
 
-    # Limit-First Execution, Session & Exit Tuning (v20261207-2 — 4000-bar MT5 BE Sweep Validated)
+    # Limit-First Execution, Session & Exit Tuning (v20261207-3 — Structured Discretion & 2-Stage Profit Wakeups)
     xau_be_trigger_r: float = 1.00           # Auto Break-Even trigger (tuned back to 1.00R from 1.25R; 4000-bar backtest showed 1.00R cuts full SL hits & MaxDD)
     xau_profit_wakeup_r: float = 1.25        # Radar wakeup milestone while holding position for partial/trail decisions
-    xau_trend_max_rr: float = 2.50           # Allow up to 2.5R TP target during TREND regime (backtest: PF 0.75 -> 0.99)
+    xau_profit_milestone_2r: float = 2.00    # Stage-2 wakeup at +2.0R for Swing-M5 trail or 50% partial close on far-TP trades
+    xau_tp_approach_pct: float = 0.80        # Wakeup when price reaches >= 80% of entry-to-TP distance (Sideway reversal check)
+    xau_trend_max_rr: float = 2.00           # Single-target full TP capped at 2.0R (restored from 2.5R; live 52-trade telemetry showed >2.05R had 0% TP hit rate vs +4.90R at <=2.0R)
     xau_asian_filter_enabled: bool = True    # Require Golden Zone / H1 RR on M15/H1 zones during Asian/Off-hours (backtest: MaxDD 6.96R -> 5.00R)
 
     # Post-+1R Trade Management Telemetry & AI Tools (Phase 4)
